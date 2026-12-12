@@ -11,6 +11,8 @@ import (
 
 	pluginv1 "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginproto/silo/plugin/v1"
 	publicmanifest "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginsdk/manifest"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
@@ -32,6 +34,10 @@ func TestManifest(t *testing.T) {
 	meta := m.Capabilities[0].GetMetadata().AsMap()
 	if enabled, ok := meta["default_enabled"].(bool); !ok || enabled {
 		t.Errorf("default_enabled = %v, want false", meta["default_enabled"])
+	}
+	// Silo asks for episode orders only from a capability that declares them.
+	if orders, ok := meta["episode_orders"].(bool); !ok || !orders {
+		t.Errorf("episode_orders = %v, want true", meta["episode_orders"])
 	}
 	priority, _ := meta["default_priority"].(map[string]any)
 	for _, level := range []string{"movie", "series", "season", "episode"} {
@@ -363,6 +369,53 @@ func TestIMDbIDSiloSendsWithASearch(t *testing.T) {
 
 // "Episode descriptions" reaches the episodes Silo is sent, and what is not a
 // length keeps the whole description.
+// Silo can ask for either order per series; the Seasons setting is the
+// default, and an episode asked for in the other carries its default place.
+func TestEpisodeOrders(t *testing.T) {
+	fakeAPI(t)
+	ctx := context.Background()
+	ids, _ := structpb.NewStruct(map[string]any{"youtube": "UCA94TZluH5eQtkQpaCZQfRw"})
+	s := configuredWith(t, map[string]any{"api_key": "k"})
+	orders, err := (&episodeOrders{runtime: s.runtime}).ListEpisodeOrders(ctx, &pluginv1.ListEpisodeOrdersRequest{ProviderIds: ids})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := orders.GetOrders()
+	if len(got) != 2 || got[0].GetId() != "year" || !got[0].GetIsDefault() || got[1].GetId() != "single" || got[1].GetIsDefault() ||
+		got[0].GetEpisodeCount() != 1 || got[1].GetSeasonCount() != 1 {
+		t.Fatalf("orders = %+v", got)
+	}
+
+	episodes, err := s.GetEpisodes(ctx, &pluginv1.GetEpisodesRequest{ProviderIds: ids, SeasonNumber: 1, Ordering: "single"})
+	if err != nil || len(episodes.GetEpisodes()) != 1 {
+		t.Fatalf("single-season episodes = %+v, %v", episodes.GetEpisodes(), err)
+	}
+	ep := episodes.GetEpisodes()[0]
+	if ep.GetSeasonNumber() != 1 || ep.GetEpisodeNumber() != 2024010201 || ep.DefaultSeasonNumber == nil ||
+		ep.GetDefaultSeasonNumber() != 2024 || ep.GetDefaultEpisodeNumber() != 10201 {
+		t.Errorf("episode in the other order = %+v", ep)
+	}
+	seasons, err := s.GetSeasons(ctx, &pluginv1.GetSeasonsRequest{ProviderIds: ids, Ordering: "single"})
+	if err != nil || len(seasons.GetSeasons()) != 1 || seasons.GetSeasons()[0].GetSeasonNumber() != 1 {
+		t.Errorf("single-season seasons = %+v, %v", seasons.GetSeasons(), err)
+	}
+
+	same, err := s.GetEpisodes(ctx, &pluginv1.GetEpisodesRequest{ProviderIds: ids, SeasonNumber: 2024, Ordering: "year"})
+	if err != nil || len(same.GetEpisodes()) != 1 || same.GetEpisodes()[0].DefaultSeasonNumber != nil {
+		t.Errorf("default order named = %+v, %v; want no default place", same.GetEpisodes(), err)
+	}
+
+	if _, err := s.GetEpisodes(ctx, &pluginv1.GetEpisodesRequest{ProviderIds: ids, SeasonNumber: 1, Ordering: "dvd"}); status.Code(err) != codes.NotFound {
+		t.Errorf("unknown order: err = %v, want NotFound", err)
+	}
+
+	single := configuredWith(t, map[string]any{"api_key": "k", "seasons": "single"})
+	orders, err = (&episodeOrders{runtime: single.runtime}).ListEpisodeOrders(ctx, &pluginv1.ListEpisodeOrdersRequest{ProviderIds: ids})
+	if err != nil || len(orders.GetOrders()) != 2 || orders.GetOrders()[0].GetId() != "single" || !orders.GetOrders()[0].GetIsDefault() {
+		t.Errorf("orders with Seasons = single: %+v, %v", orders.GetOrders(), err)
+	}
+}
+
 // The rating of what is not made for kids is a setting, none by default.
 func TestContentRatingSetting(t *testing.T) {
 	fakeAPI(t)

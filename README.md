@@ -93,6 +93,13 @@ year leads the number instead: `S1E2024010201`. Changing the setting
 renumbers every episode, so choose it before a channel has watch history,
 then refresh the channels' metadata.
 
+**Seasons** is every channel's default. One channel can have the other
+order: the plugin offers Silo both, **One season per year** and **One
+season**, as the series' episode orders, so an administrator can switch one
+series without renumbering the rest. An episode in the other order still
+tells Silo its number in the default one. Switching a series renumbers its
+episodes as the setting does, so do it before the channel has watch history.
+
 Silo links a file to an episode by the **date in its name**, so name files with
 their upload date, for example TubeSync's
 `{yyyy_mm_dd} - {title_full} [{key}].{ext}` or yt-dlp's

@@ -46,7 +46,8 @@
           "season": 50,
           "episode": 50
         },
-        "default_enabled": false
+        "default_enabled": false,
+        "episode_orders": true
       }
     }
   ],

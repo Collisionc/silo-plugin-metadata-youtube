@@ -901,8 +901,14 @@ type Season struct {
 	Count   int
 }
 
-// Seasons lists the years a series has uploads in.
+// Seasons lists the years a series has uploads in, in the configured order.
 func (p *Provider) Seasons(ctx context.Context, id string) ([]Season, error) {
+	return p.SeasonsIn(ctx, id, p.mode)
+}
+
+// SeasonsIn lists a series' seasons in the given order: its years, or the
+// one season.
+func (p *Provider) SeasonsIn(ctx context.Context, id string, mode SeasonMode) ([]Season, error) {
 	series, err := p.SeriesByID(ctx, id)
 	if err != nil || series == nil {
 		return nil, err
@@ -912,13 +918,40 @@ func (p *Provider) Seasons(ctx context.Context, id string) ([]Season, error) {
 		return nil, err
 	}
 	var seasons []Season
-	for _, upload := range listing {
+	for _, upload := range p.numberedIn(listing, mode) {
 		if len(seasons) == 0 || seasons[len(seasons)-1].Number != upload.Season {
 			seasons = append(seasons, Season{Number: upload.Season, AirDate: upload.AirDate})
 		}
 		seasons[len(seasons)-1].Count++
 	}
 	return seasons, nil
+}
+
+// SeasonMode is the configured order, the one Silo gets when it names none.
+func (p *Provider) SeasonMode() SeasonMode { return p.mode }
+
+// SeasonModes are the orders a series can be served in, the configured one
+// first. Silo lets an administrator choose one per series, so a channel can
+// be one list while the others keep a season per year.
+func (p *Provider) SeasonModes() []SeasonMode {
+	if p.mode == SingleSeason {
+		return []SeasonMode{SingleSeason, SeasonsByYear}
+	}
+	return []SeasonMode{SeasonsByYear, SingleSeason}
+}
+
+// numberedIn is a listing numbered in mode. The listing is kept numbered in
+// the configured mode; another is numbered from the same uploads, so a video
+// has the same place in both.
+func (p *Provider) numberedIn(listing []NumberedUpload, mode SeasonMode) []NumberedUpload {
+	if mode == p.mode {
+		return listing
+	}
+	uploads := make([]Upload, len(listing))
+	for i, upload := range listing {
+		uploads[i] = upload.Upload
+	}
+	return Number(uploads, p.loc, mode)
 }
 
 // Episode is one video as a Silo episode.
@@ -932,10 +965,26 @@ type Episode struct {
 	// RuntimeMinutes is rounded up, so a 30-second video still has a runtime.
 	RuntimeMinutes int
 	StillURL       string
+	// Default is the episode's season and number in the configured order,
+	// set when it was asked for in another (see EpisodesIn).
+	Default *EpisodeNumber
 }
 
-// Episodes returns a season's episodes. season <= 0 returns every season.
+// EpisodeNumber is an episode's place: its season and number.
+type EpisodeNumber struct {
+	Season, Number int
+}
+
+// Episodes returns a season's episodes in the configured order. season <= 0
+// returns every season.
 func (p *Provider) Episodes(ctx context.Context, id string, season int) ([]Episode, error) {
+	return p.EpisodesIn(ctx, id, season, p.mode)
+}
+
+// EpisodesIn returns a season's episodes in the given order. An episode
+// asked for in another order than the configured one carries its place in
+// that one too (Default), which Silo keeps for what keys on it.
+func (p *Provider) EpisodesIn(ctx context.Context, id string, season int, mode SeasonMode) ([]Episode, error) {
 	series, err := p.SeriesByID(ctx, id)
 	if err != nil || series == nil {
 		return nil, err
@@ -944,8 +993,15 @@ func (p *Provider) Episodes(ctx context.Context, id string, season int) ([]Episo
 	if err != nil {
 		return nil, err
 	}
+	var defaults map[string]EpisodeNumber
+	if mode != p.mode {
+		defaults = make(map[string]EpisodeNumber, len(listing))
+		for _, upload := range listing {
+			defaults[upload.VideoID] = EpisodeNumber{Season: upload.Season, Number: upload.Episode}
+		}
+	}
 	selected := make([]NumberedUpload, 0, len(listing))
-	for _, upload := range listing {
+	for _, upload := range p.numberedIn(listing, mode) {
 		if season <= 0 || upload.Season == season {
 			selected = append(selected, upload)
 		}
@@ -954,7 +1010,7 @@ func (p *Provider) Episodes(ctx context.Context, id string, season int) ([]Episo
 	for i, upload := range selected {
 		ids[i] = upload.VideoID
 	}
-	details, complete, err := p.episodeDetails(ctx, fmt.Sprintf("videos:%s/%d", series.ID, season), ids)
+	details, complete, err := p.episodeDetails(ctx, fmt.Sprintf("videos:%s/%s/%d", series.ID, mode, season), ids)
 	if err != nil {
 		return nil, err
 	}
@@ -967,7 +1023,7 @@ func (p *Provider) Episodes(ctx context.Context, id string, season int) ([]Episo
 		}
 		// Silo's log shows a successful answer; this says what it lacked.
 		p.warn("youtube: episodes went back without their descriptions, runtimes and thumbnails, which were still being fetched when Silo's time ran out; a later refresh has them",
-			"series", series.ID, "season", season, "episodes", len(ids), "without_details", without)
+			"series", series.ID, "season", season, "order", string(mode), "episodes", len(ids), "without_details", without)
 	}
 	episodes := make([]Episode, 0, len(selected))
 	for _, upload := range selected {
@@ -977,6 +1033,9 @@ func (p *Provider) Episodes(ctx context.Context, id string, season int) ([]Episo
 			Number:  upload.Episode,
 			Title:   upload.Title,
 			AirDate: upload.AirDate,
+		}
+		if number, ok := defaults[upload.VideoID]; ok {
+			episode.Default = &number
 		}
 		if video, ok := details[upload.VideoID]; ok {
 			episode.Title = video.Snippet.Title

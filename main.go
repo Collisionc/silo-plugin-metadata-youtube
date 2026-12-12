@@ -15,6 +15,8 @@ import (
 	"sync"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/structpb"
 
 	pluginv1 "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginproto/silo/plugin/v1"
@@ -415,7 +417,7 @@ func (s *metadataServer) GetSeasons(ctx context.Context, req *pluginv1.GetSeason
 	defer func() {
 		lookups.note("GetSeasons", outcomeOf(id != "", len(response.GetSeasons()), err), err,
 			"series:"+idShape(req.GetSeriesProviderId())+" ids:"+idShape(ownID(req.GetProviderIds())),
-			"series_provider_id", req.GetSeriesProviderId(), "provider_ids", idsText(req.GetProviderIds()), "answers", len(response.GetSeasons()))
+			"series_provider_id", req.GetSeriesProviderId(), "provider_ids", idsText(req.GetProviderIds()), "ordering", req.GetOrdering(), "answers", len(response.GetSeasons()))
 		err = statusError(err)
 	}()
 	response = &pluginv1.GetSeasonsResponse{}
@@ -426,7 +428,11 @@ func (s *metadataServer) GetSeasons(ctx context.Context, req *pluginv1.GetSeason
 	if err != nil {
 		return nil, err
 	}
-	seasons, err := p.Seasons(ctx, id)
+	mode, err := orderMode(p, req.GetOrdering())
+	if err != nil {
+		return nil, err
+	}
+	seasons, err := p.SeasonsIn(ctx, id, mode)
 	if err != nil {
 		return nil, err
 	}
@@ -463,7 +469,7 @@ func (s *metadataServer) GetEpisodes(ctx context.Context, req *pluginv1.GetEpiso
 		lookups.note("GetEpisodes", outcomeOf(id != "", len(response.GetEpisodes()), err), err,
 			"series:"+idShape(req.GetSeriesProviderId())+" ids:"+idShape(ownID(req.GetProviderIds()))+" "+season,
 			"series_provider_id", req.GetSeriesProviderId(), "provider_ids", idsText(req.GetProviderIds()),
-			"season_number", req.GetSeasonNumber(), "answers", len(response.GetEpisodes()))
+			"season_number", req.GetSeasonNumber(), "ordering", req.GetOrdering(), "answers", len(response.GetEpisodes()))
 		err = statusError(err)
 	}()
 	response = &pluginv1.GetEpisodesResponse{}
@@ -474,7 +480,11 @@ func (s *metadataServer) GetEpisodes(ctx context.Context, req *pluginv1.GetEpiso
 	if err != nil {
 		return nil, err
 	}
-	episodes, err := p.Episodes(ctx, id, int(req.GetSeasonNumber()))
+	mode, err := orderMode(p, req.GetOrdering())
+	if err != nil {
+		return nil, err
+	}
+	episodes, err := p.EpisodesIn(ctx, id, int(req.GetSeasonNumber()), mode)
 	if err != nil {
 		return nil, err
 	}
@@ -483,7 +493,7 @@ func (s *metadataServer) GetEpisodes(ctx context.Context, req *pluginv1.GetEpiso
 		if err != nil {
 			return nil, err
 		}
-		response.Episodes = append(response.Episodes, &pluginv1.EpisodeRecord{
+		record := &pluginv1.EpisodeRecord{
 			SeasonNumber:  int32(episode.Season),
 			EpisodeNumber: int32(episode.Number),
 			Title:         episode.Title,
@@ -493,7 +503,12 @@ func (s *metadataServer) GetEpisodes(ctx context.Context, req *pluginv1.GetEpiso
 			StillPath:     episode.StillURL,
 			ProviderId:    episode.VideoID,
 			ProviderIds:   ids,
-		})
+		}
+		if episode.Default != nil {
+			season, number := int32(episode.Default.Season), int32(episode.Default.Number)
+			record.DefaultSeasonNumber, record.DefaultEpisodeNumber = &season, &number
+		}
+		response.Episodes = append(response.Episodes, record)
 	}
 	return response, nil
 }
@@ -583,6 +598,74 @@ func (s *metadataServer) GetImages(ctx context.Context, req *pluginv1.GetImagesR
 		if backdrop != "" {
 			response.Images = append(response.Images, &pluginv1.ImageRecord{Kind: "backdrop", Url: backdrop})
 		}
+	}
+	return response, nil
+}
+
+// orderMode reads the episode order Silo asks for: empty is the configured
+// one (the Seasons setting). An order this plugin does not serve is
+// NOT_FOUND, so Silo goes back to the default.
+func orderMode(p *provider.Provider, ordering string) (provider.SeasonMode, error) {
+	switch provider.SeasonMode(strings.TrimSpace(ordering)) {
+	case "":
+		return p.SeasonMode(), nil
+	case provider.SeasonsByYear:
+		return provider.SeasonsByYear, nil
+	case provider.SingleSeason:
+		return provider.SingleSeason, nil
+	}
+	return "", status.Errorf(codes.NotFound, "youtube: no episode order %q; the orders are %q and %q", ordering, provider.SeasonsByYear, provider.SingleSeason)
+}
+
+// episodeOrders lists the two ways a series' videos can be numbered, so an
+// administrator can give one series the other order in Silo while the
+// Seasons setting stays every other series' default.
+type episodeOrders struct {
+	pluginv1.UnimplementedEpisodeOrdersServer
+	runtime *runtimeServer
+}
+
+// orderNames are the orders as Silo's episode-order picker shows them.
+var orderNames = map[provider.SeasonMode]struct{ name, kind, description string }{
+	provider.SeasonsByYear: {"One season per year", "aired", "Each year with uploads is a season; a video is episode MMDDxx of its year (S2024E10201)."},
+	provider.SingleSeason:  {"One season", "absolute", "Every video in season 1, numbered by its upload date (S1E2024010201)."},
+}
+
+func (s *episodeOrders) ListEpisodeOrders(ctx context.Context, req *pluginv1.ListEpisodeOrdersRequest) (response *pluginv1.ListEpisodeOrdersResponse, err error) {
+	id := providerID(req.GetProviderIds(), req.GetSeriesProviderId())
+	defer func() {
+		lookups.note("ListEpisodeOrders", outcomeOf(id != "", len(response.GetOrders()), err), err,
+			"series:"+idShape(req.GetSeriesProviderId())+" ids:"+idShape(ownID(req.GetProviderIds())),
+			"series_provider_id", req.GetSeriesProviderId(), "provider_ids", idsText(req.GetProviderIds()), "answers", len(response.GetOrders()))
+		err = statusError(err)
+	}()
+	response = &pluginv1.ListEpisodeOrdersResponse{}
+	if id == "" || strings.Contains(id, "/") {
+		return response, nil
+	}
+	p, err := s.runtime.current()
+	if err != nil {
+		return nil, err
+	}
+	for _, mode := range p.SeasonModes() {
+		// The counts come from the listing Silo's refreshes keep warm; an
+		// order without them is still an order, so a listing not yet ready
+		// leaves them unknown (0) rather than failing the picker.
+		seasons, _ := p.SeasonsIn(ctx, id, mode)
+		episodes := 0
+		for _, season := range seasons {
+			episodes += season.Count
+		}
+		names := orderNames[mode]
+		response.Orders = append(response.Orders, &pluginv1.EpisodeOrder{
+			Id:           string(mode),
+			Name:         names.name,
+			Kind:         names.kind,
+			Description:  names.description,
+			SeasonCount:  int32(len(seasons)),
+			EpisodeCount: int32(episodes),
+			IsDefault:    mode == p.SeasonMode(),
+		})
 	}
 	return response, nil
 }
@@ -678,7 +761,8 @@ func main() {
 	runtime.ServeManifestWithOptions(manifestJSON, version,
 		runtime.CapabilityServers{MetadataProvider: &metadataServer{runtime: rs}},
 		runtime.WithConfigure(rs.configure),
-		runtime.WithConfigurationChecks(configurationChecks{}))
+		runtime.WithConfigurationChecks(configurationChecks{}),
+		runtime.WithEpisodeOrders(&episodeOrders{runtime: rs}))
 }
 
 // startedVersion is the version this build reports: the one stamped at build
