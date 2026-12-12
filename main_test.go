@@ -77,7 +77,7 @@ func fakeAPI(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch strings.TrimPrefix(r.URL.Path, "/") {
 		case "channels":
-			_, _ = w.Write([]byte(`{"items":[{"id":"UCA94TZluH5eQtkQpaCZQfRw","snippet":{"title":"Brain Break Land","description":"Runs","publishedAt":"2021-05-01T00:00:00Z","thumbnails":{"high":{"url":"https://yt3.ggpht.com/a=s800"}}},"contentDetails":{"relatedPlaylists":{"uploads":"UUA94TZluH5eQtkQpaCZQfRw"}},"brandingSettings":{"image":{"bannerExternalUrl":"https://yt3.googleusercontent.com/b"}}}]}`))
+			_, _ = w.Write([]byte(`{"items":[{"id":"UCA94TZluH5eQtkQpaCZQfRw","snippet":{"title":"Brain Break Land","description":"Runs","publishedAt":"2021-05-01T00:00:00Z","thumbnails":{"high":{"url":"https://yt3.ggpht.com/a=s800"}}},"contentDetails":{"relatedPlaylists":{"uploads":"UUA94TZluH5eQtkQpaCZQfRw"}},"brandingSettings":{"image":{"bannerExternalUrl":"https://yt3.googleusercontent.com/b"}},"status":{"madeForKids":true}}]}`))
 		case "playlistItems":
 			_, _ = w.Write([]byte(`{"items":[{"snippet":{"title":"Run"},"contentDetails":{"videoId":"0bNNs5GTru0","videoPublishedAt":"2024-01-02T13:00:01Z"},"status":{"privacyStatus":"public"}}]}`))
 		case "videos":
@@ -146,6 +146,9 @@ func TestSeriesThroughTheGRPCHandlers(t *testing.T) {
 	if item.GetTitle() != "Brain Break Land" || item.GetYear() != 2024 || item.GetSeasonCount() != 1 ||
 		item.GetFirstAirDate() != "2024-01-02" || item.GetNetworks()[0] != "YouTube" || item.GetBackdropPath() == "" {
 		t.Errorf("series item = %+v", item)
+	}
+	if item.GetContentRating() != "TV-Y" {
+		t.Errorf("content rating = %q, want TV-Y for a channel made for kids", item.GetContentRating())
 	}
 
 	seasons, err := s.GetSeasons(ctx, &pluginv1.GetSeasonsRequest{SeriesProviderId: "UCA94TZluH5eQtkQpaCZQfRw"})
@@ -345,6 +348,29 @@ func TestIMDbIDSiloSendsWithASearch(t *testing.T) {
 
 // "Episode descriptions" reaches the episodes Silo is sent, and what is not a
 // length keeps the whole description.
+// The rating of what is not made for kids is a setting, none by default.
+func TestContentRatingSetting(t *testing.T) {
+	fakeAPI(t)
+	ids, _ := structpb.NewStruct(map[string]any{"youtube": "0bNNs5GTru0"})
+	rating := func(config map[string]any) string {
+		t.Helper()
+		resp, err := configuredWith(t, config).GetMetadata(context.Background(), &pluginv1.GetMetadataRequest{ItemType: "movie", ProviderIds: ids})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.GetItem().GetContentRating()
+	}
+	if got := rating(map[string]any{"api_key": "k"}); got != "" {
+		t.Errorf("unset: rating = %q, want none", got)
+	}
+	if got := rating(map[string]any{"api_key": "k", "content_rating": "none"}); got != "" {
+		t.Errorf("none: rating = %q, want none", got)
+	}
+	if got := rating(map[string]any{"api_key": "k", "content_rating": "TV-PG"}); got != "TV-PG" {
+		t.Errorf("TV-PG: rating = %q", got)
+	}
+}
+
 func TestEpisodeDescriptionsSetting(t *testing.T) {
 	fakeAPI(t)
 	ids, _ := structpb.NewStruct(map[string]any{"youtube": "UCA94TZluH5eQtkQpaCZQfRw"})

@@ -81,6 +81,10 @@ type Provider struct {
 	// episode carries; 0 for all of it.
 	overviewLimit int
 
+	// otherRating is the content rating of what is not made for kids; ""
+	// for none.
+	otherRating string
+
 	// warn reports what an answer does not show: a listing cut short,
 	// episodes sent without their details. It takes a message and key-value
 	// pairs, as a logger's Warn does.
@@ -184,6 +188,12 @@ func WithWarnings(warn func(msg string, keyvals ...any)) Option {
 	}
 }
 
+// WithOtherRating sets the content rating of a channel, playlist or video
+// that is not made for kids; "" sends none.
+func WithOtherRating(rating string) Option {
+	return func(p *Provider) { p.otherRating = ParseOtherRating(rating) }
+}
+
 // WithBackdrop sets the series background art.
 func WithBackdrop(backdrop Backdrop) Option { return func(p *Provider) { p.backdrop = backdrop } }
 
@@ -227,6 +237,9 @@ type Series struct {
 	// PlaylistID lists the series' videos: a channel's uploads playlist, or
 	// the playlist itself.
 	PlaylistID string
+	// MadeForKids is the channel's audience setting; for a playlist, see
+	// Provider.ContentRating.
+	MadeForKids bool
 }
 
 // SearchHit is one candidate series.
@@ -586,6 +599,7 @@ func seriesFromChannel(ch youtube.Channel) *Series {
 		BannerURL:   channelBanner(ch.BrandingSettings.Image.BannerExternalURL),
 		Published:   youtube.ParseTime(ch.Snippet.PublishedAt),
 		PlaylistID:  ch.UploadsPlaylistID(),
+		MadeForKids: ch.Status.MadeForKids,
 	}
 }
 
@@ -807,6 +821,9 @@ type SeriesDetail struct {
 	LastAirDate  string
 	// BackdropURL is the configured background art; empty for none.
 	BackdropURL string
+	// ContentRating is the series' rating (see ContentRating); empty for
+	// none.
+	ContentRating string
 }
 
 // SeriesDetail looks the series up and lists its videos for its air dates and
@@ -834,6 +851,9 @@ func (p *Provider) SeriesDetail(ctx context.Context, id string) (*SeriesDetail, 
 		return nil, err
 	}
 	detail.BackdropURL = backdrop
+	if detail.ContentRating, err = p.ContentRating(ctx, series); err != nil {
+		return nil, err
+	}
 	return detail, nil
 }
 

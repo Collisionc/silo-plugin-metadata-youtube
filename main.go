@@ -50,6 +50,8 @@ type settings struct {
 	apiKey, timezone, seasons, backdrop string
 	// the most characters of an episode's overview; "" or "full" for all
 	episodeOverview string
+	// the rating of what is not made for kids; "" or "none" for none
+	contentRating string
 }
 
 func readSettings(entries []*pluginv1.ConfigEntry) settings {
@@ -65,7 +67,7 @@ func readSettings(entries []*pluginv1.ConfigEntry) settings {
 		}
 		out = settings{
 			apiKey: text("api_key"), timezone: text("timezone"), seasons: text("seasons"), backdrop: text("backdrop"),
-			episodeOverview: text("episode_overview"),
+			episodeOverview: text("episode_overview"), contentRating: text("content_rating"),
 		}
 	}
 	return out
@@ -102,6 +104,7 @@ func (s *runtimeServer) configure(_ context.Context, entries []*pluginv1.ConfigE
 		provider.WithSeasonMode(provider.ParseSeasonMode(config.seasons)),
 		provider.WithBackdrop(provider.ParseBackdrop(config.backdrop)),
 		provider.WithEpisodeOverviewLimit(config.overviewLimit()),
+		provider.WithOtherRating(config.contentRating),
 		provider.WithWarnings(func(msg string, keyvals ...any) { logger.Warn(msg, keyvals...) }),
 	}
 	p := provider.New(youtube.NewClient(youtubeBaseURL, config.apiKey, nil).CountInto(quota), loc, options...)
@@ -307,16 +310,17 @@ func movieItem(movie *provider.Movie, backdrop string) (*pluginv1.MetadataItem, 
 		return nil, err
 	}
 	item := &pluginv1.MetadataItem{
-		ProviderId:   movie.VideoID,
-		ItemType:     "movie",
-		Title:        movie.Title,
-		Year:         int32(movie.Year),
-		Overview:     movie.Overview,
-		Runtime:      int32(movie.RuntimeMinutes),
-		ProviderIds:  ids,
-		PosterPath:   movie.Thumbnail.URL,
-		BackdropPath: backdrop,
-		ReleaseDate:  movie.ReleaseDate,
+		ProviderId:    movie.VideoID,
+		ItemType:      "movie",
+		Title:         movie.Title,
+		Year:          int32(movie.Year),
+		Overview:      movie.Overview,
+		Runtime:       int32(movie.RuntimeMinutes),
+		ProviderIds:   ids,
+		PosterPath:    movie.Thumbnail.URL,
+		BackdropPath:  backdrop,
+		ReleaseDate:   movie.ReleaseDate,
+		ContentRating: movie.ContentRating,
 	}
 	if movie.ChannelName != "" {
 		item.Studios = []string{movie.ChannelName}
@@ -363,19 +367,20 @@ func seriesItem(detail *provider.SeriesDetail) (*pluginv1.MetadataItem, error) {
 		year = detail.Published.Year()
 	}
 	item := &pluginv1.MetadataItem{
-		ProviderId:   detail.ID,
-		ItemType:     "series",
-		Title:        detail.Title,
-		Year:         int32(year),
-		Overview:     detail.Overview,
-		Networks:     []string{"YouTube"},
-		ProviderIds:  ids,
-		PosterPath:   detail.PosterURL,
-		BackdropPath: detail.BackdropURL,
-		SeasonCount:  int32(detail.Seasons),
-		FirstAirDate: detail.FirstAirDate,
-		LastAirDate:  detail.LastAirDate,
-		Status:       "Continuing",
+		ProviderId:    detail.ID,
+		ItemType:      "series",
+		Title:         detail.Title,
+		Year:          int32(year),
+		Overview:      detail.Overview,
+		Networks:      []string{"YouTube"},
+		ProviderIds:   ids,
+		PosterPath:    detail.PosterURL,
+		BackdropPath:  detail.BackdropURL,
+		SeasonCount:   int32(detail.Seasons),
+		FirstAirDate:  detail.FirstAirDate,
+		LastAirDate:   detail.LastAirDate,
+		Status:        "Continuing",
+		ContentRating: detail.ContentRating,
 	}
 	if detail.Kind == youtube.RefPlaylist && detail.ChannelName != "" {
 		item.Studios = []string{detail.ChannelName}

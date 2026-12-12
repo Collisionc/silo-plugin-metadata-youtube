@@ -151,6 +151,29 @@ long descriptions. A shortened description ends at a paragraph, a line or a
 sentence where it can, and otherwise at a word, with an ellipsis. A movie
 keeps its whole description.
 
+## Content ratings
+
+YouTube rates nothing the way TV and film are rated. What it has is a
+channel's or video's audience, **made for kids** or not, which the owner
+sets (or YouTube does), and an age restriction on some videos. The plugin
+turns that into a US TV rating:
+
+| YouTube says | Rating |
+|---|---|
+| The channel, or a single video, is made for kids | `TV-Y` |
+| A single video is shown only to signed-in adults | `TV-MA` |
+| Anything else | **Rating when not made for kids**: none by default |
+
+A playlist takes its channel's audience (1 quota unit the first time). The
+rating matters to profiles with a rating limit, such as a child's: Silo
+hides a title with no rating from them unless unrated titles are allowed
+for every library. Many family channels are not marked made for kids, so to
+show them to a child either give everything else a rating here, such as
+`TV-G`, or give the one channel a rating of its own with `<mpaa>` in a
+`tvshow.nfo` in its folder (and the library's **NFO Files** provider above
+YouTube): Silo takes the NFO's rating first. A rating takes effect as each
+channel is next refreshed.
+
 ## Single videos as movies
 
 A channel folder suits a channel you follow: Silo lists every upload, the
@@ -275,7 +298,9 @@ the IMDb ID it has; a wrong one is changed in Silo.
    art: none (the default, as banners and thumbnails carry lettering that
    makes the description hard to read), the channel banner, or the newest
    video's thumbnail. **Episode descriptions** shortens what each episode
-   carries ([Episode descriptions](#episode-descriptions)).
+   carries ([Episode descriptions](#episode-descriptions)). **Rating when
+   not made for kids** rates the channels and videos YouTube does not mark
+   made for kids ([Content ratings](#content-ratings)).
    **Check Connection** tries the key
    with one call (1 quota unit) and says what to fix if YouTube refuses it.
 4. Keep the channels in a TV library of their own, and in that library

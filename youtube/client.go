@@ -325,6 +325,11 @@ type Channel struct {
 			BannerExternalURL string `json:"bannerExternalUrl"`
 		} `json:"image"`
 	} `json:"brandingSettings"`
+	Status struct {
+		// MadeForKids is the channel's audience setting: its owner, or
+		// YouTube, has said the channel is made for children.
+		MadeForKids bool `json:"madeForKids"`
+	} `json:"status"`
 }
 
 // UploadsPlaylistID is the playlist holding every public upload of a channel.
@@ -349,16 +354,16 @@ func UploadsPlaylistFor(channelID string) string {
 // is some forty times the size, and a channel of thousands of videos is
 // listed a page at a time inside the 30 seconds Silo waits.
 const (
-	channelParts  = "snippet,contentDetails,brandingSettings"
-	channelFields = "items(id,snippet(title,description,publishedAt,thumbnails),contentDetails/relatedPlaylists/uploads,brandingSettings/image/bannerExternalUrl)"
+	channelParts  = "snippet,contentDetails,brandingSettings,status"
+	channelFields = "items(id,snippet(title,description,publishedAt,thumbnails),contentDetails/relatedPlaylists/uploads,brandingSettings/image/bannerExternalUrl,status/madeForKids)"
 
 	playlistFields = "items(id,snippet(title,description,channelId,channelTitle,publishedAt,thumbnails))"
 
 	playlistItemParts  = "snippet,contentDetails,status"
 	playlistItemFields = "nextPageToken,pageInfo/totalResults,items(snippet/title,contentDetails(videoId,videoPublishedAt),status/privacyStatus)"
 
-	videoParts  = "snippet,contentDetails"
-	videoFields = "items(id,snippet(title,description,publishedAt,channelId,channelTitle,thumbnails),contentDetails/duration)"
+	videoParts  = "snippet,contentDetails,status"
+	videoFields = "items(id,snippet(title,description,publishedAt,channelId,channelTitle,thumbnails),contentDetails(duration,contentRating/ytRating),status/madeForKids)"
 )
 
 type channelList struct {
@@ -512,8 +517,22 @@ type Video struct {
 		Thumbnails   Thumbnails `json:"thumbnails"`
 	} `json:"snippet"`
 	ContentDetails struct {
-		Duration string `json:"duration"`
+		Duration      string `json:"duration"`
+		ContentRating struct {
+			// YtRating is "ytAgeRestricted" for a video YouTube shows only
+			// to signed-in adults; otherwise absent.
+			YtRating string `json:"ytRating"`
+		} `json:"contentRating"`
 	} `json:"contentDetails"`
+	Status struct {
+		MadeForKids bool `json:"madeForKids"`
+	} `json:"status"`
+}
+
+// AgeRestricted reports whether YouTube shows the video only to signed-in
+// adults.
+func (v Video) AgeRestricted() bool {
+	return v.ContentDetails.ContentRating.YtRating == "ytAgeRestricted"
 }
 
 // Videos looks videos up by ID, 50 per call. Videos that no longer exist or

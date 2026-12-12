@@ -23,6 +23,8 @@ type Movie struct {
 	RuntimeMinutes int
 	// Thumbnail is the video's largest thumbnail, the only art a video has.
 	Thumbnail youtube.Thumbnail
+	// ContentRating is the video's rating (see videoRating); empty for none.
+	ContentRating string
 }
 
 // Movie looks a video up; nil when YouTube does not have it.
@@ -43,6 +45,7 @@ func (p *Provider) movieFromVideo(video youtube.Video) *Movie {
 		ChannelName:    video.Snippet.ChannelTitle,
 		RuntimeMinutes: RuntimeMinutes(video.ContentDetails.Duration),
 		Thumbnail:      video.Snippet.Thumbnails.Best(),
+		ContentRating:  p.videoRating(video),
 	}
 	if published := youtube.ParseTime(video.Snippet.PublishedAt); !published.IsZero() {
 		movie.Year = published.In(p.loc).Year()

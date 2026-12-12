@@ -56,7 +56,7 @@
       "title": "YouTube",
       "description": "YouTube Data API access",
       "required": false,
-      "json_schema": "{\"type\":\"object\",\"properties\":{\"api_key\":{\"type\":\"string\"},\"timezone\":{\"type\":\"string\"},\"seasons\":{\"type\":\"string\",\"enum\":[\"year\",\"single\"]},\"backdrop\":{\"type\":\"string\",\"enum\":[\"none\",\"banner\",\"video\"]},\"episode_overview\":{\"type\":\"string\",\"enum\":[\"full\",\"2000\",\"1000\",\"500\",\"250\"]}},\"additionalProperties\":false}",
+      "json_schema": "{\"type\":\"object\",\"properties\":{\"api_key\":{\"type\":\"string\"},\"timezone\":{\"type\":\"string\"},\"seasons\":{\"type\":\"string\",\"enum\":[\"year\",\"single\"]},\"backdrop\":{\"type\":\"string\",\"enum\":[\"none\",\"banner\",\"video\"]},\"episode_overview\":{\"type\":\"string\",\"enum\":[\"full\",\"2000\",\"1000\",\"500\",\"250\"]},\"content_rating\":{\"type\":\"string\",\"enum\":[\"none\",\"TV-G\",\"TV-PG\",\"TV-14\",\"TV-MA\"]}},\"additionalProperties\":false}",
       "admin_form": {
         "fields": [
           {
@@ -137,6 +137,35 @@
               {
                 "value": "250",
                 "label": "First 250 characters"
+              }
+            ]
+          },
+          {
+            "key": "content_rating",
+            "label": "Rating when not made for kids",
+            "description": "YouTube has no TV ratings, only whether a channel or video is made for kids, and an age restriction on some videos. A channel or video made for kids is rated TV-Y, an age-restricted video TV-MA, and everything else gets this rating. Silo hides an unrated title from a profile with a rating limit, such as a child's, unless unrated titles are allowed for every library. Takes effect as each channel is next refreshed.",
+            "control": "ADMIN_FORM_CONTROL_SELECT",
+            "default_value": "none",
+            "options": [
+              {
+                "value": "none",
+                "label": "None (unrated)"
+              },
+              {
+                "value": "TV-G",
+                "label": "TV-G"
+              },
+              {
+                "value": "TV-PG",
+                "label": "TV-PG"
+              },
+              {
+                "value": "TV-14",
+                "label": "TV-14"
+              },
+              {
+                "value": "TV-MA",
+                "label": "TV-MA"
               }
             ]
           }

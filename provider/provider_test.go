@@ -42,6 +42,11 @@ type fakeYouTube struct {
 	newUpload bool
 	// noTotals leaves a playlist's size out of its pages.
 	noTotals bool
+	// kids marks the channel made for kids.
+	kids bool
+	// kidsVideos and ageRestricted mark videos made for kids and videos
+	// YouTube restricts to adults.
+	kidsVideos, ageRestricted map[string]bool
 }
 
 // holdListings makes playlistItems and videos calls wait until the returned
@@ -95,7 +100,11 @@ func (f *fakeYouTube) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		items := []any{}
 		requested := "," + q.Get("id") + ","
 		if strings.Contains(requested, ","+channelID+",") || q.Get("forHandle") == "@brainbreakland" {
-			items = append(items, channelJSON())
+			ch := channelJSON()
+			f.mu.Lock()
+			ch["status"] = map[string]any{"madeForKids": f.kids}
+			f.mu.Unlock()
+			items = append(items, ch)
 		}
 		if strings.Contains(requested, ","+underscoreChannelID+",") {
 			ch := channelJSON()
@@ -147,10 +156,14 @@ func (f *fakeYouTube) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var items []any
 		for _, id := range strings.Split(q.Get("id"), ",") {
 			f.mu.Lock()
-			gone := f.gone[id]
+			gone, kids, restricted := f.gone[id], f.kidsVideos[id], f.ageRestricted[id]
 			f.mu.Unlock()
 			if id == "deleted1234" || gone {
 				continue
+			}
+			details := map[string]any{"duration": "PT5M14S"}
+			if restricted {
+				details["contentRating"] = map[string]any{"ytRating": "ytAgeRestricted"}
 			}
 			items = append(items, map[string]any{
 				"id": id,
@@ -163,8 +176,8 @@ func (f *fakeYouTube) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 						"maxres": map[string]any{"url": "https://i.ytimg.com/vi/" + id + "/maxresdefault.jpg", "width": 1280, "height": 720},
 					},
 				},
-				"contentDetails": map[string]any{"duration": "PT5M14S"},
-				"status":         map[string]any{"privacyStatus": "public"},
+				"contentDetails": details,
+				"status":         map[string]any{"privacyStatus": "public", "madeForKids": kids},
 			})
 		}
 		body = map[string]any{"items": items}
