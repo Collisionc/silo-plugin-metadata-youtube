@@ -540,6 +540,13 @@ func (s *metadataServer) GetImages(ctx context.Context, req *pluginv1.GetImagesR
 		if series.PosterURL != "" {
 			response.Images = append(response.Images, &pluginv1.ImageRecord{Kind: "poster", Url: series.PosterURL})
 		}
+		// The banner is banner art whatever the Backdrop setting says: Silo
+		// keeps it apart from the backdrop, and only clients that draw a
+		// banner (through the Jellyfin API) show it, as a wide strip with no
+		// text over it.
+		if series.BannerURL != "" {
+			response.Images = append(response.Images, &pluginv1.ImageRecord{Kind: "banner", Url: series.BannerURL})
+		}
 		backdrop, err := p.Backdrop(ctx, series)
 		if err != nil {
 			return response, err

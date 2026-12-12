@@ -16,8 +16,9 @@ A video kept on its own, in a movie library, is a movie: see
 
 Titles, descriptions, durations and thumbnails come from the
 [YouTube Data API v3](https://developers.google.com/youtube/v3). The series
-poster is the channel's avatar; a backdrop (the channel banner or newest
-thumbnail) is optional.
+poster is the channel's avatar, and its banner is the series' banner art,
+which only apps that use Silo's Jellyfin API draw; a backdrop (the channel
+banner or newest thumbnail) is optional.
 
 ![A channel as a series in Silo: its avatar as the poster, its description, and its videos as dated episodes with their thumbnails](docs/series-view.png)
 

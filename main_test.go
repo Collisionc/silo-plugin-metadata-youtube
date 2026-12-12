@@ -183,8 +183,20 @@ func TestSeriesThroughTheGRPCHandlers(t *testing.T) {
 	for _, image := range images.GetImages() {
 		kinds[image.GetKind()] = true
 	}
-	if !kinds["poster"] || !kinds["backdrop"] {
+	if !kinds["poster"] || !kinds["backdrop"] || !kinds["banner"] {
 		t.Errorf("series images = %+v", images.GetImages())
+	}
+	// with no backdrop set, the banner is still banner art
+	plain, err := configuredWith(t, map[string]any{"api_key": "k"}).GetImages(ctx, &pluginv1.GetImagesRequest{ItemType: "series", ProviderIds: ids})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plainKinds := map[string]string{}
+	for _, image := range plain.GetImages() {
+		plainKinds[image.GetKind()] = image.GetUrl()
+	}
+	if _, ok := plainKinds["backdrop"]; ok || plainKinds["banner"] != "https://yt3.googleusercontent.com/b=w2560" {
+		t.Errorf("series images without a backdrop = %v", plainKinds)
 	}
 	seasonImages, err := s.GetImages(ctx, &pluginv1.GetImagesRequest{ItemType: "series", ProviderId: "UCA94TZluH5eQtkQpaCZQfRw/2024"})
 	if err != nil || len(seasonImages.GetImages()) != 0 {
