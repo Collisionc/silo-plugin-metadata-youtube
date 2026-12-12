@@ -240,6 +240,9 @@ type Series struct {
 	// MadeForKids is the channel's audience setting; for a playlist, see
 	// Provider.ContentRating.
 	MadeForKids bool
+	// Keywords are the channel's own, with the noise taken out (see
+	// channelKeywords); none for a playlist.
+	Keywords []string
 }
 
 // SearchHit is one candidate series.
@@ -600,6 +603,7 @@ func seriesFromChannel(ch youtube.Channel) *Series {
 		Published:   youtube.ParseTime(ch.Snippet.PublishedAt),
 		PlaylistID:  ch.UploadsPlaylistID(),
 		MadeForKids: ch.Status.MadeForKids,
+		Keywords:    channelKeywords(ch.BrandingSettings.Channel.Keywords, ch.Snippet.Title),
 	}
 }
 

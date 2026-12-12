@@ -77,7 +77,7 @@ func fakeAPI(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch strings.TrimPrefix(r.URL.Path, "/") {
 		case "channels":
-			_, _ = w.Write([]byte(`{"items":[{"id":"UCA94TZluH5eQtkQpaCZQfRw","snippet":{"title":"Brain Break Land","description":"Runs","publishedAt":"2021-05-01T00:00:00Z","thumbnails":{"high":{"url":"https://yt3.ggpht.com/a=s800"}}},"contentDetails":{"relatedPlaylists":{"uploads":"UUA94TZluH5eQtkQpaCZQfRw"}},"brandingSettings":{"image":{"bannerExternalUrl":"https://yt3.googleusercontent.com/b"}},"status":{"madeForKids":true}}]}`))
+			_, _ = w.Write([]byte(`{"items":[{"id":"UCA94TZluH5eQtkQpaCZQfRw","snippet":{"title":"Brain Break Land","description":"Runs","publishedAt":"2021-05-01T00:00:00Z","thumbnails":{"high":{"url":"https://yt3.ggpht.com/a=s800"}}},"contentDetails":{"relatedPlaylists":{"uploads":"UUA94TZluH5eQtkQpaCZQfRw"}},"brandingSettings":{"channel":{"keywords":"fitness \"brain breaks\" youtube"},"image":{"bannerExternalUrl":"https://yt3.googleusercontent.com/b"}},"status":{"madeForKids":true}}]}`))
 		case "playlistItems":
 			_, _ = w.Write([]byte(`{"items":[{"snippet":{"title":"Run"},"contentDetails":{"videoId":"0bNNs5GTru0","videoPublishedAt":"2024-01-02T13:00:01Z"},"status":{"privacyStatus":"public"}}]}`))
 		case "videos":
@@ -146,6 +146,9 @@ func TestSeriesThroughTheGRPCHandlers(t *testing.T) {
 	if item.GetTitle() != "Brain Break Land" || item.GetYear() != 2024 || item.GetSeasonCount() != 1 ||
 		item.GetFirstAirDate() != "2024-01-02" || item.GetNetworks()[0] != "YouTube" || item.GetBackdropPath() == "" {
 		t.Errorf("series item = %+v", item)
+	}
+	if keywords := item.GetMetadata().AsMap()["keywords"]; len(keywords.([]any)) != 2 || keywords.([]any)[1] != "brain breaks" {
+		t.Errorf("keywords = %v, want fitness and brain breaks", keywords)
 	}
 	if item.GetContentRating() != "TV-Y" {
 		t.Errorf("content rating = %q, want TV-Y for a channel made for kids", item.GetContentRating())

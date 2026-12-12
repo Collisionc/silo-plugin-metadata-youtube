@@ -44,6 +44,8 @@ type fakeYouTube struct {
 	noTotals bool
 	// kids marks the channel made for kids.
 	kids bool
+	// keywords are the channel's own.
+	keywords string
 	// kidsVideos and ageRestricted mark videos made for kids and videos
 	// YouTube restricts to adults.
 	kidsVideos, ageRestricted map[string]bool
@@ -103,6 +105,7 @@ func (f *fakeYouTube) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			ch := channelJSON()
 			f.mu.Lock()
 			ch["status"] = map[string]any{"madeForKids": f.kids}
+			ch["brandingSettings"].(map[string]any)["channel"] = map[string]any{"keywords": f.keywords}
 			f.mu.Unlock()
 			items = append(items, ch)
 		}

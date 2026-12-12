@@ -321,6 +321,11 @@ type Channel struct {
 		} `json:"relatedPlaylists"`
 	} `json:"contentDetails"`
 	BrandingSettings struct {
+		Channel struct {
+			// Keywords are the owner's, space-separated, a phrase in
+			// double quotes: `lego "lego technic"`.
+			Keywords string `json:"keywords"`
+		} `json:"channel"`
 		Image struct {
 			BannerExternalURL string `json:"bannerExternalUrl"`
 		} `json:"image"`
@@ -355,7 +360,7 @@ func UploadsPlaylistFor(channelID string) string {
 // listed a page at a time inside the 30 seconds Silo waits.
 const (
 	channelParts  = "snippet,contentDetails,brandingSettings,status"
-	channelFields = "items(id,snippet(title,description,publishedAt,thumbnails),contentDetails/relatedPlaylists/uploads,brandingSettings/image/bannerExternalUrl,status/madeForKids)"
+	channelFields = "items(id,snippet(title,description,publishedAt,thumbnails),contentDetails/relatedPlaylists/uploads,brandingSettings(channel/keywords,image/bannerExternalUrl),status/madeForKids)"
 
 	playlistFields = "items(id,snippet(title,description,channelId,channelTitle,publishedAt,thumbnails))"
 

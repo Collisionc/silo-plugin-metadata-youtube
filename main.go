@@ -391,6 +391,15 @@ func seriesItem(detail *provider.SeriesDetail) (*pluginv1.MetadataItem, error) {
 	item.Metadata = &structpb.Struct{Fields: map[string]*structpb.Value{
 		"episode_labels": structpb.NewStringValue(episodeLabelsAirDate),
 	}}
+	// Silo reads a series' keywords from metadata.keywords, a list of
+	// strings, into its search index and smart collections.
+	if len(detail.Keywords) > 0 {
+		values := make([]*structpb.Value, len(detail.Keywords))
+		for i, keyword := range detail.Keywords {
+			values[i] = structpb.NewStringValue(keyword)
+		}
+		item.Metadata.Fields["keywords"] = structpb.NewListValue(&structpb.ListValue{Values: values})
+	}
 	return item, nil
 }
 

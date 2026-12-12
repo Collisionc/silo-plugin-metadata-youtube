@@ -151,6 +151,17 @@ long descriptions. A shortened description ends at a paragraph, a line or a
 sentence where it can, and otherwise at a word, with an ellipsis. A movie
 keeps its whole description.
 
+## Keywords
+
+A channel's keywords, the ones its owner gave YouTube's search, become the
+series' keywords, which Silo puts in its search and smart collections. Most
+of a channel's keywords are noise to a library, so the plugin keeps at most
+the first 10 that are left once it drops the channel's own name and any
+keyword it holds, words such as `youtube`, `video`, `subscribe` and
+`shorts`, hashtags, links, @handles, numbers, a keyword of fewer than 3 or
+more than 30 characters or more than 3 words, and repeats. A playlist has
+none.
+
 ## Content ratings
 
 YouTube rates nothing the way TV and film are rated. What it has is a
