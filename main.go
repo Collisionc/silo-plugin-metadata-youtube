@@ -436,6 +436,12 @@ func (s *metadataServer) GetSeasons(ctx context.Context, req *pluginv1.GetSeason
 	if err != nil {
 		return nil, err
 	}
+	// A season has no art of its own on YouTube; the channel's avatar is its
+	// poster, as Silo draws a season without one as a plain tile.
+	poster := ""
+	if series, err := p.SeriesByID(ctx, id); err == nil && series != nil {
+		poster = series.PosterURL
+	}
 	for _, season := range seasons {
 		seasonID := seasonProviderID(id, season.Number)
 		ids, err := idStruct(seasonID)
@@ -446,6 +452,7 @@ func (s *metadataServer) GetSeasons(ctx context.Context, req *pluginv1.GetSeason
 			SeasonNumber: int32(season.Number),
 			Title:        strconv.Itoa(season.Number),
 			AirDate:      season.AirDate,
+			PosterPath:   poster,
 			ProviderId:   seasonID,
 			ProviderIds:  ids,
 		})
@@ -523,8 +530,6 @@ func (s *metadataServer) GetImages(ctx context.Context, req *pluginv1.GetImagesR
 		}
 		switch {
 		case err != nil || id == "":
-		case strings.Contains(id, "/"), req.GetItemType() == "series" && req.SeasonNumber != nil:
-			outcome = notAnswered // seasons have no art of their own
 		case (req.GetItemType() == "episode" || req.GetItemType() == "movie") && !youtube.IsVideoID(id):
 			outcome = noVideoID
 		case req.GetItemType() != "series" && req.GetItemType() != "episode" && req.GetItemType() != "movie":
@@ -536,21 +541,37 @@ func (s *metadataServer) GetImages(ctx context.Context, req *pluginv1.GetImagesR
 		err = statusError(err)
 	}()
 	response = &pluginv1.GetImagesResponse{}
-	if id == "" || strings.Contains(id, "/") {
-		return response, nil // no lookup, or a season: seasons have no art of their own
+	if id == "" {
+		return response, nil
 	}
 	p, err := s.runtime.current()
 	if err != nil {
 		return nil, err
+	}
+	// A season ("UC.../2024", or the series with a season number) has no art
+	// of its own on YouTube: the channel's avatar is its poster.
+	seriesID, season, isSeason := strings.Cut(id, "/")
+	if isSeason || (req.GetItemType() == "series" && req.SeasonNumber != nil) {
+		series, err := p.SeriesByID(ctx, seriesID)
+		if err != nil || series == nil || series.PosterURL == "" {
+			return response, err
+		}
+		image := &pluginv1.ImageRecord{Kind: "poster", Url: series.PosterURL}
+		if number, err := strconv.Atoi(season); err == nil {
+			n := int32(number)
+			image.SeasonNumber = &n
+		} else if req.SeasonNumber != nil {
+			n := req.GetSeasonNumber()
+			image.SeasonNumber = &n
+		}
+		response.Images = append(response.Images, image)
+		return response, nil
 	}
 	switch req.GetItemType() {
 	case "series":
 		series, err := p.SeriesByID(ctx, id)
 		if err != nil || series == nil {
 			return response, err
-		}
-		if req.SeasonNumber != nil {
-			return response, nil
 		}
 		if series.PosterURL != "" {
 			response.Images = append(response.Images, &pluginv1.ImageRecord{Kind: "poster", Url: series.PosterURL})

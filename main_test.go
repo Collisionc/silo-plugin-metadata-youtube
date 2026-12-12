@@ -164,7 +164,8 @@ func TestSeriesThroughTheGRPCHandlers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(seasons.GetSeasons()) != 1 || seasons.GetSeasons()[0].GetSeasonNumber() != 2024 || seasons.GetSeasons()[0].GetProviderId() != "UCA94TZluH5eQtkQpaCZQfRw/2024" {
+	if len(seasons.GetSeasons()) != 1 || seasons.GetSeasons()[0].GetSeasonNumber() != 2024 || seasons.GetSeasons()[0].GetProviderId() != "UCA94TZluH5eQtkQpaCZQfRw/2024" ||
+		seasons.GetSeasons()[0].GetPosterPath() != "https://yt3.ggpht.com/a=s800" {
 		t.Errorf("seasons = %+v", seasons.GetSeasons())
 	}
 
@@ -204,9 +205,16 @@ func TestSeriesThroughTheGRPCHandlers(t *testing.T) {
 	if _, ok := plainKinds["backdrop"]; ok || plainKinds["banner"] != "https://yt3.googleusercontent.com/b=w2560" {
 		t.Errorf("series images without a backdrop = %v", plainKinds)
 	}
+	// a season's poster is the channel's avatar, by its ID or by its number
 	seasonImages, err := s.GetImages(ctx, &pluginv1.GetImagesRequest{ItemType: "series", ProviderId: "UCA94TZluH5eQtkQpaCZQfRw/2024"})
-	if err != nil || len(seasonImages.GetImages()) != 0 {
+	if err != nil || len(seasonImages.GetImages()) != 1 || seasonImages.GetImages()[0].GetKind() != "poster" ||
+		seasonImages.GetImages()[0].GetUrl() != "https://yt3.ggpht.com/a=s800" || seasonImages.GetImages()[0].GetSeasonNumber() != 2024 {
 		t.Errorf("season images = %+v, %v", seasonImages.GetImages(), err)
+	}
+	number := int32(2024)
+	byNumber, err := s.GetImages(ctx, &pluginv1.GetImagesRequest{ItemType: "series", ProviderIds: ids, SeasonNumber: &number})
+	if err != nil || len(byNumber.GetImages()) != 1 || byNumber.GetImages()[0].GetKind() != "poster" {
+		t.Errorf("season images by number = %+v, %v", byNumber.GetImages(), err)
 	}
 }
 
