@@ -865,3 +865,41 @@ func TestEpisodeOverviewLimit(t *testing.T) {
 		t.Errorf("movie = %+v, err = %v; want the whole description", movie, err)
 	}
 }
+
+// A video whose maxres thumbnail YouTube answers 404 for gets its next size
+// as its still, and one with no thumbnail left gets none; each is checked once
+// while its details are cached.
+func TestMissingThumbnailsStepDown(t *testing.T) {
+	fake := &fakeYouTube{calls: map[string]int{}}
+	server := httptest.NewServer(fake)
+	t.Cleanup(server.Close)
+	var mu sync.Mutex
+	checked := map[string]int{}
+	check := func(_ context.Context, url string) (bool, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		checked[url]++
+		return !strings.Contains(url, "/lateday0102/") && url != "https://i.ytimg.com/vi/0bNNs5GTru0/maxresdefault.jpg", nil
+	}
+	p := New(youtube.NewClient(server.URL, testKey, server.Client()), time.UTC, WithThumbnailCheck(check))
+	ctx := context.Background()
+	for range 2 {
+		episodes, err := p.Episodes(ctx, channelID, 2024)
+		if err != nil || len(episodes) != 2 {
+			t.Fatalf("episodes = %+v, err = %v", episodes, err)
+		}
+		if got := episodes[0].StillURL; got != "https://i.ytimg.com/vi/0bNNs5GTru0/hqdefault.jpg" {
+			t.Errorf("still = %q, want hqdefault", got)
+		}
+		if got := episodes[1].StillURL; got != "" {
+			t.Errorf("still with no thumbnail there = %q, want none", got)
+		}
+	}
+	if checked["https://i.ytimg.com/vi/0bNNs5GTru0/maxresdefault.jpg"] != 1 || checked["https://i.ytimg.com/vi/0bNNs5GTru0/hqdefault.jpg"] != 1 {
+		t.Errorf("checks = %v, want each size once", checked)
+	}
+	movie, err := p.Movie(ctx, "0bNNs5GTru0")
+	if err != nil || movie.Thumbnail.URL != "https://i.ytimg.com/vi/0bNNs5GTru0/hqdefault.jpg" {
+		t.Errorf("movie thumbnail = %+v, err = %v", movie, err)
+	}
+}

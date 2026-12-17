@@ -91,6 +91,9 @@ type Provider struct {
 	warn func(msg string, keyvals ...any)
 	// maxPages is the most pages of one listing that are fetched.
 	maxPages int
+	// thumbnailCheck, when set, checks a video's largest thumbnail before
+	// it is offered, and steps down to the next size when it is missing.
+	thumbnailCheck youtube.ImageCheck
 }
 
 type cached[T any] struct {
@@ -192,6 +195,12 @@ func WithWarnings(warn func(msg string, keyvals ...any)) Option {
 // that is not made for kids; "" sends none.
 func WithOtherRating(rating string) Option {
 	return func(p *Provider) { p.otherRating = ParseOtherRating(rating) }
+}
+
+// WithThumbnailCheck has each video's thumbnail checked as its details are
+// fetched, so that a still, poster or backdrop is a size that is there.
+func WithThumbnailCheck(check youtube.ImageCheck) Option {
+	return func(p *Provider) { p.thumbnailCheck = check }
 }
 
 // WithBackdrop sets the series background art.
@@ -1136,6 +1145,30 @@ func (p *Provider) cachedVideos(ids []string) (map[string]youtube.Video, []strin
 // what Silo waits for more often.
 const videoFetchers = 4
 
+// thumbnailCheckers is how many thumbnails of one call's videos are checked
+// at once: one HEAD request each to i.ytimg.com, most answered by the first
+// size asked for.
+const thumbnailCheckers = 8
+
+// checkThumbnails leaves out the sizes of each video's thumbnail that are
+// missing, from the largest down, when a check is configured.
+func (p *Provider) checkThumbnails(ctx context.Context, videos []youtube.Video) {
+	if p.thumbnailCheck == nil {
+		return
+	}
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, thumbnailCheckers)
+	for i := range videos {
+		wg.Add(1)
+		slots <- struct{}{}
+		go func() {
+			defer func() { <-slots; wg.Done() }()
+			videos[i].Snippet.Thumbnails = videos[i].Snippet.Thumbnails.Available(ctx, p.thumbnailCheck)
+		}()
+	}
+	wg.Wait()
+}
+
 // fetchVideos looks the videos up 50 per call, a few calls at a time, caching
 // each call's answer as it comes, so a fetch cut short keeps what it got.
 func (p *Provider) fetchVideos(ctx context.Context, ids []string) (map[string]youtube.Video, error) {
@@ -1165,6 +1198,7 @@ func (p *Provider) fetchVideos(ctx context.Context, ids []string) (map[string]yo
 					cancel() // the calls under way stop; the rest are not made
 					continue
 				}
+				p.checkThumbnails(ctx, videos)
 				now := p.now()
 				p.mu.Lock()
 				for _, video := range videos {

@@ -495,6 +495,11 @@ Pushing a `v*` tag builds the binaries and publishes a GitHub release.
 - Shorts and past live streams are uploads like any other and become episodes.
 - Private and deleted videos are left out; a video deleted after its listing
   keeps the title it was listed with.
+- The API can list a thumbnail size that `i.ytimg.com` answers 404 for. Each
+  video's largest size is checked with a HEAD request (no quota) as its
+  details are fetched, and a missing one steps down: maxres, standard
+  (`sddefault`), high (`hqdefault`), medium, default. A video with no
+  thumbnail left, such as some live streams, gets no still.
 - Please respect the [YouTube Terms of Service](https://www.youtube.com/t/terms).
 
 ## License

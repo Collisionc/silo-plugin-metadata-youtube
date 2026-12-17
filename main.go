@@ -93,6 +93,10 @@ func (s settings) location() (*time.Location, error) {
 	return time.LoadLocation(s.timezone)
 }
 
+// thumbnailCheckTimeout bounds one HEAD request for a thumbnail; one that
+// times out keeps the size the API listed.
+const thumbnailCheckTimeout = 10 * time.Second
+
 // configure builds the provider from the plugin's settings. An unknown time
 // zone falls back to UTC with a warning rather than failing the plugin.
 func (s *runtimeServer) configure(_ context.Context, entries []*pluginv1.ConfigEntry) error {
@@ -108,6 +112,7 @@ func (s *runtimeServer) configure(_ context.Context, entries []*pluginv1.ConfigE
 		provider.WithEpisodeOverviewLimit(config.overviewLimit()),
 		provider.WithOtherRating(config.contentRating),
 		provider.WithWarnings(func(msg string, keyvals ...any) { logger.Warn(msg, keyvals...) }),
+		provider.WithThumbnailCheck(youtube.HeadImageCheck(&http.Client{Timeout: thumbnailCheckTimeout})),
 	}
 	p := provider.New(youtube.NewClient(youtubeBaseURL, config.apiKey, nil).CountInto(quota), loc, options...)
 	s.mu.Lock()

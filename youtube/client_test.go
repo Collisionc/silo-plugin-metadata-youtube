@@ -153,3 +153,77 @@ func TestUsageCountsQuotaUnits(t *testing.T) {
 		t.Errorf("after an error, a quota refusal and an outage: %d (%s), want playlistItems=1", total, byCall)
 	}
 }
+
+func TestAvailableStepsDownPastMissingThumbnails(t *testing.T) {
+	thumbs := Thumbnails{
+		"default":  {URL: "https://i.ytimg.com/vi/x/default.jpg"},
+		"medium":   {URL: "https://i.ytimg.com/vi/x/mqdefault.jpg"},
+		"high":     {URL: "https://i.ytimg.com/vi/x/hqdefault.jpg", Width: 480, Height: 360},
+		"standard": {URL: "https://i.ytimg.com/vi/x/sddefault.jpg"},
+		"maxres":   {URL: "https://i.ytimg.com/vi/x/maxresdefault.jpg"},
+	}
+	answers := func(missing map[string]bool, failing string) ImageCheck {
+		return func(_ context.Context, url string) (bool, error) {
+			if strings.HasSuffix(url, "/"+failing) {
+				return false, errors.New("timeout")
+			}
+			return !missing[url[strings.LastIndex(url, "/")+1:]], nil
+		}
+	}
+	ctx := context.Background()
+
+	got := thumbs.Available(ctx, answers(map[string]bool{"maxresdefault.jpg": true, "sddefault.jpg": true}, ""))
+	if best := got.Best(); best.URL != "https://i.ytimg.com/vi/x/hqdefault.jpg" || best.Width != 480 {
+		t.Errorf("maxres and standard missing: best = %+v, want hqdefault", best)
+	}
+	if len(thumbs) != 5 {
+		t.Errorf("the thumbnails given were changed: %v", thumbs)
+	}
+
+	got = thumbs.Available(ctx, answers(map[string]bool{"maxresdefault.jpg": true, "sddefault.jpg": true, "hqdefault.jpg": true}, ""))
+	if best := got.Best(); best.URL != "https://i.ytimg.com/vi/x/mqdefault.jpg" {
+		t.Errorf("only medium and default there: best = %+v, want mqdefault", best)
+	}
+
+	all := map[string]bool{"maxresdefault.jpg": true, "sddefault.jpg": true, "hqdefault.jpg": true, "mqdefault.jpg": true, "default.jpg": true}
+	if best := thumbs.Available(ctx, answers(all, "")).Best(); best.URL != "" {
+		t.Errorf("none there: best = %+v, want none", best)
+	}
+
+	if best := thumbs.Available(ctx, answers(map[string]bool{"maxresdefault.jpg": true}, "sddefault.jpg")).Best(); best.URL != "https://i.ytimg.com/vi/x/sddefault.jpg" {
+		t.Errorf("standard unchecked: best = %+v, want sddefault kept", best)
+	}
+
+	calls := 0
+	counting := func(context.Context, string) (bool, error) { calls++; return true, nil }
+	if best := thumbs.Available(ctx, counting).Best(); best.URL != "https://i.ytimg.com/vi/x/maxresdefault.jpg" || calls != 1 {
+		t.Errorf("maxres there: best = %+v after %d checks, want maxres after 1", best, calls)
+	}
+}
+
+func TestHeadImageCheck(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodHead {
+			t.Errorf("method = %s, want HEAD", r.Method)
+		}
+		switch r.URL.Path {
+		case "/there.jpg":
+		case "/missing.jpg":
+			http.NotFound(w, r)
+		default:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	}))
+	t.Cleanup(server.Close)
+	check := HeadImageCheck(server.Client())
+	ctx := context.Background()
+	if found, err := check(ctx, server.URL+"/there.jpg"); !found || err != nil {
+		t.Errorf("there: %v, %v", found, err)
+	}
+	if found, err := check(ctx, server.URL+"/missing.jpg"); found || err != nil {
+		t.Errorf("missing: %v, %v", found, err)
+	}
+	if _, err := check(ctx, server.URL+"/busy.jpg"); err == nil {
+		t.Error("503: no error")
+	}
+}

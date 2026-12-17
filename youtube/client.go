@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"sort"
@@ -296,14 +297,71 @@ type Thumbnail struct {
 // Thumbnails are an item's images by size name.
 type Thumbnails map[string]Thumbnail
 
+// thumbnailSizes are the sizes a thumbnail comes in, largest first.
+var thumbnailSizes = []string{"maxres", "standard", "high", "medium", "default"}
+
 // Best returns the largest image: maxres, standard, high, medium, default.
 func (t Thumbnails) Best() Thumbnail {
-	for _, name := range []string{"maxres", "standard", "high", "medium", "default"} {
+	for _, name := range thumbnailSizes {
 		if thumb, ok := t[name]; ok && thumb.URL != "" {
 			return thumb
 		}
 	}
 	return Thumbnail{}
+}
+
+// ImageCheck reports whether an image is there: false when its server
+// answers 404, an error when the answer says neither.
+type ImageCheck func(ctx context.Context, url string) (bool, error)
+
+// HeadImageCheck checks an image with a HEAD request.
+func HeadImageCheck(client *http.Client) ImageCheck {
+	return func(ctx context.Context, url string) (bool, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodHead, url, nil)
+		if err != nil {
+			return false, err
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return false, err
+		}
+		_ = resp.Body.Close()
+		switch {
+		case resp.StatusCode == http.StatusNotFound:
+			return false, nil
+		case resp.StatusCode >= 200 && resp.StatusCode < 300:
+			return true, nil
+		}
+		return false, fmt.Errorf("%s: unexpected status %d", url, resp.StatusCode)
+	}
+}
+
+// Available returns the thumbnails without the largest sizes that check
+// finds missing, so that Best is one that is there. The API can list a
+// video's maxres or standard size when i.ytimg.com answers 404 for it, and
+// sometimes every size is missing (a live stream's video, or one taken down
+// since it was listed): then none is left. Sizes are checked
+// from the largest down until one is found; one that cannot be checked is
+// kept, as is every size below it. t itself is not changed.
+func (t Thumbnails) Available(ctx context.Context, check ImageCheck) Thumbnails {
+	var out Thumbnails
+	for _, name := range thumbnailSizes {
+		thumb, ok := t[name]
+		if !ok || thumb.URL == "" {
+			continue
+		}
+		if found, err := check(ctx, thumb.URL); err != nil || found {
+			break
+		}
+		if out == nil {
+			out = maps.Clone(t)
+		}
+		delete(out, name)
+	}
+	if out == nil {
+		return t
+	}
+	return out
 }
 
 // Channel is a YouTube channel.
