@@ -45,9 +45,12 @@ func WithFolderStore(store FolderStore) Option {
 // them: a channel can be in two libraries.
 type seriesFolders struct {
 	folders []string
-	// unsaved is set when a series lookup named a folder since they were
-	// last stored.
-	unsaved bool
+	// Last observed directory identities let a later series refresh
+	// distinguish a rename from another library on a different disk.
+	identities map[string]os.FileInfo
+	// Merge only newly reported paths into the store. Another process may
+	// already have replaced an old path in the cached set.
+	pending []string
 	// checked is when they were last read from the store or written to it.
 	checked time.Time
 }
@@ -82,10 +85,9 @@ func (p *Provider) RememberSeriesFile(id, path string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	known := p.folders[id]
-	if !slices.Contains(known.folders, folder) {
-		known.folders = append(slices.Clone(known.folders), folder)
+	if !slices.Contains(known.pending, folder) {
+		known.pending = append(slices.Clone(known.pending), folder)
 	}
-	known.unsaved = true
 	p.folders[id] = known
 }
 
@@ -95,17 +97,25 @@ func (p *Provider) foldersOf(ctx context.Context, id string) ([]string, error) {
 	p.mu.Lock()
 	known := p.folders[id]
 	p.mu.Unlock()
-	if len(known.folders) > 0 && !known.unsaved && p.now().Sub(known.checked) < foldersTTL {
+	if len(known.folders) > 0 && len(known.pending) == 0 && p.now().Sub(known.checked) < foldersTTL {
 		return known.folders, nil
 	}
 	// Silo asks for a series' seasons side by side: one of them asks the store.
-	folders, err := p.work.do(ctx, "folders:"+id, func(ctx context.Context) (any, error) {
-		return p.syncFolders(ctx, id)
-	})
-	if err != nil {
-		return nil, err
+	for {
+		folders, err := p.work.do(ctx, "folders:"+id, func(ctx context.Context) (any, error) {
+			return p.syncFolders(ctx, id)
+		})
+		if err != nil {
+			return nil, err
+		}
+		// A second library may have joined after the write started.
+		p.mu.Lock()
+		pending := len(p.folders[id].pending)
+		p.mu.Unlock()
+		if pending == 0 {
+			return folders.([]string), nil
+		}
 	}
-	return folders.([]string), nil
 }
 
 // syncFolders stores the folders named since the last time, or reads the
@@ -117,17 +127,17 @@ func (p *Provider) syncFolders(ctx context.Context, id string) ([]string, error)
 
 	var folders []string
 	switch {
-	case known.unsaved:
+	case len(known.pending) > 0:
 		merge := func(kept []string) []string {
-			folders = mergeFolders(kept, known.folders)
+			folders = mergeFolders(kept, known)
 			return folders
 		}
 		if p.folderStore == nil {
-			merge(nil)
+			merge(known.folders)
 		} else if err := p.folderStore.UpdateFolders(ctx, id, merge); err != nil {
-			p.warn("youtube: a series' folder could not be stored; until it is, a refresh of one season fails once the plugin has restarted",
-				"series", id, "error", err)
-			return mergeFolders(nil, known.folders), nil
+			// Keep the pending update for the next attempt. Returning local
+			// results now could reverse them on a pathless lookup after restart.
+			return nil, fmt.Errorf("%w: saving series folders: %w", ErrFilesUnread, err)
 		}
 	case p.folderStore == nil:
 		return known.folders, nil
@@ -141,33 +151,55 @@ func (p *Provider) syncFolders(ctx context.Context, id string) ([]string, error)
 		}
 	}
 
+	identities := make(map[string]os.FileInfo, len(folders))
+	for _, folder := range folders {
+		info, err := folderIdentity(folder)
+		if err != nil {
+			// Keep the last confirmed identities, including the absent one.
+			return nil, fmt.Errorf("%w: %w", ErrFilesUnread, err)
+		}
+		identities[folder] = info
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	// A series lookup can have named another folder meanwhile.
-	if slices.Equal(p.folders[id].folders, known.folders) {
-		p.folders[id] = seriesFolders{folders: folders, checked: p.now()}
-	}
+	pending := p.folders[id].pending[len(known.pending):]
+	p.folders[id] = seriesFolders{folders: folders, identities: identities, pending: pending, checked: p.now()}
 	return folders, nil
 }
 
-// mergeFolders adds the named folders to the kept ones, whose order decides
-// between two that disagree. A folder that is gone, as after a rename, is
-// dropped once a named one is there; when none is, the disk may be away.
-func mergeFolders(kept, named []string) []string {
-	folders := slices.Clone(kept)
-	there := false
-	for _, folder := range named {
-		if !slices.Contains(folders, folder) {
-			folders = append(folders, folder)
-		}
-		info, err := os.Stat(folder)
-		there = there || (err == nil && info.IsDir())
+// Stat the open directory. On Windows os.Stat can defer looking up the
+// file ID until os.SameFile, when the original path may have disappeared.
+func folderIdentity(path string) (os.FileInfo, error) {
+	dir, err := os.Open(path)
+	if err != nil {
+		return nil, err
 	}
-	if there {
-		folders = slices.DeleteFunc(folders, func(folder string) bool {
-			_, err := os.Stat(folder)
-			return errors.Is(err, fs.ErrNotExist)
-		})
+	defer dir.Close()
+	return dir.Stat()
+}
+
+// A missing folder can be an offline mount. Replace it in the original
+// priority order only when the new path is the very same directory.
+func mergeFolders(kept []string, known seriesFolders) []string {
+	folders := slices.Clone(kept)
+	for _, path := range known.pending {
+		if slices.Contains(folders, path) {
+			continue
+		}
+		if current, err := os.Stat(path); err == nil {
+			for i, old := range folders {
+				if original := known.identities[old]; original != nil && os.SameFile(original, current) {
+					if _, err := os.Stat(old); errors.Is(err, fs.ErrNotExist) {
+						folders[i] = path
+						break
+					}
+				}
+			}
+		}
+		if !slices.Contains(folders, path) {
+			folders = append(folders, path)
+		}
 	}
 	return folders
 }

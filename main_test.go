@@ -95,6 +95,8 @@ func fakeAPI(t *testing.T) {
 		fakeAPICalls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		switch strings.TrimPrefix(r.URL.Path, "/") {
+		case "search":
+			_, _ = w.Write([]byte(`{"items":[]}`))
 		case "channels":
 			_, _ = w.Write([]byte(`{"items":[{"id":"UCA94TZluH5eQtkQpaCZQfRw","snippet":{"title":"Brain Break Land","description":"Runs","publishedAt":"2021-05-01T00:00:00Z","thumbnails":{"high":{"url":"https://yt3.ggpht.com/a=s800"}}},"contentDetails":{"relatedPlaylists":{"uploads":"UUA94TZluH5eQtkQpaCZQfRw"}},"brandingSettings":{"channel":{"keywords":"fitness \"brain breaks\" youtube"},"image":{"bannerExternalUrl":"https://yt3.googleusercontent.com/b"}},"status":{"madeForKids":true}}]}`))
 		case "playlistItems":
@@ -229,6 +231,22 @@ func TestSeriesThroughTheGRPCHandlers(t *testing.T) {
 	byNumber, err := s.GetImages(ctx, &pluginv1.GetImagesRequest{ItemType: "series", ProviderIds: ids, SeasonNumber: &number})
 	if err != nil || len(byNumber.GetImages()) != 1 || byNumber.GetImages()[0].GetKind() != "poster" {
 		t.Errorf("season images by number = %+v, %v", byNumber.GetImages(), err)
+	}
+}
+
+func TestDirectEpisodeUsesTheListingsTimeZone(t *testing.T) {
+	fakeAPI(t)
+	s := configuredWith(t, map[string]any{"api_key": "k", "timezone": "Pacific/Kiritimati"})
+	list, err := s.GetEpisodes(t.Context(), &pluginv1.GetEpisodesRequest{
+		SeriesProviderId: "UCA94TZluH5eQtkQpaCZQfRw", SeasonNumber: 2024,
+	})
+	if err != nil || len(list.GetEpisodes()) != 1 {
+		t.Fatalf("episodes = %v, err = %v", list, err)
+	}
+	episode := list.Episodes[0]
+	meta, err := s.GetMetadata(t.Context(), &pluginv1.GetMetadataRequest{ItemType: "episode", ProviderId: episode.ProviderId})
+	if err != nil || episode.AirDate != "2024-01-03" || meta.GetItem().GetReleaseDate() != episode.AirDate {
+		t.Errorf("listing = %q, direct lookup = %q, err = %v", episode.AirDate, meta.GetItem().GetReleaseDate(), err)
 	}
 }
 

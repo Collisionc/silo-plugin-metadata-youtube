@@ -1,8 +1,7 @@
 // Package youtube is a small client for the parts of the YouTube Data API v3
 // the plugin reads: channels, playlists, playlist items, videos and channel
-// search. Every call costs quota from the API key's project (10,000 units a
-// day by default): search costs 100 units, every other call 1 unit per page of
-// up to 50 results.
+// search. Each page costs one unit. Channel searches have their own daily
+// allowance, separate from the other reads.
 package youtube
 
 import (
@@ -51,29 +50,28 @@ type Usage struct {
 	units map[string]int
 }
 
-// searchCost is what one search.list call costs; every other call the
-// plugin makes costs 1.
-const searchCost = 100
-
 func (u *Usage) add(resource string) {
 	if u == nil {
 		return
-	}
-	cost := 1
-	if resource == "search" {
-		cost = searchCost
 	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.units == nil {
 		u.units = make(map[string]int)
 	}
-	u.units[resource] += cost
+	u.units[resource]++
 }
 
-// Take returns the units counted since the last Take, in all and by
-// resource ("playlistItems=120 videos=118"), and starts the count again.
+// Take returns general quota usage and the breakdown of all calls, including
+// searches. TakeCounts also returns the separate search total.
 func (u *Usage) Take() (total int, byCall string) {
+	total, _, byCall = u.TakeCounts()
+	return total, byCall
+}
+
+// TakeCounts returns both quota totals and the per-resource breakdown
+// since the last Take or TakeCounts, then starts fresh.
+func (u *Usage) TakeCounts() (general, searches int, byCall string) {
 	u.mu.Lock()
 	units := u.units
 	u.units = nil
@@ -81,14 +79,16 @@ func (u *Usage) Take() (total int, byCall string) {
 	names := make([]string, 0, len(units))
 	for name, n := range units {
 		names = append(names, name)
-		total += n
+		if name != "search" {
+			general += n
+		}
 	}
 	sort.Strings(names)
 	parts := make([]string, 0, len(names))
 	for _, name := range names {
 		parts = append(parts, fmt.Sprintf("%s=%d", name, units[name]))
 	}
-	return total, strings.Join(parts, " ")
+	return general, units["search"], strings.Join(parts, " ")
 }
 
 // CountInto makes the client count what its calls cost into usage, and
@@ -473,7 +473,7 @@ func (c *Client) CheckKey(ctx context.Context) error {
 }
 
 // SearchChannels returns the IDs of the channels best matching query, best
-// first. It costs 100 quota units.
+// first. It uses one call from the search allowance.
 func (c *Client) SearchChannels(ctx context.Context, query string, limit int) ([]string, error) {
 	if limit <= 0 || limit > maxPageSize {
 		limit = 5

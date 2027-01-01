@@ -45,7 +45,7 @@ the folder name. The plugin looks for, in order:
    `Danny Go [@dannygo]`. A word after an `@` elsewhere in a name is not
    taken for one;
 4. otherwise a YouTube channel search for the folder name without its
-   bracketed tags (100 quota units), offering the top five channels.
+   bracketed tags (one search call), offering the top five channels.
 
 In any tag `yt-` can stand for `youtube-`, and the brackets can be square,
 curly or round: `{yt-UCxxxx}` and `[yt-PLxxxx]` work too.
@@ -87,17 +87,22 @@ uploads never renumber older episodes. A video that is deleted or made
 private does, a little: the later uploads of its own day each move up one
 number, and whatever Silo keeps against an episode's number then sits on
 the next video. The numbers only put the videos in order, so the plugin asks
-Silo's clients to label each episode with its upload date instead.
+Silo's clients to label each episode with its upload date instead. Both
+the season listing and a direct episode lookup use **Upload date time zone**.
 
 With **Seasons** set to **One season**, every video is in season 1 and the
 year leads the number instead: `S1E2024010201`. Changing the setting
 renumbers every episode, so choose it before a channel has watch history,
 then refresh the channels' metadata.
 
+Both orders use `01` through `99` for the first 99 uploads on a date.
+The 100th gets `00` so the first 99 keep their numbers. It sorts first
+by episode number. Later uploads that day are omitted and logged.
+
 **Seasons** applies to all channels and playlists served by this plugin.
 The plugin also exposes all three orders to Silo through its episode order
-API. When Silo requests another order, each episode carries its default
-season and episode number too.
+API. When Silo requests another order, each episode also carries its
+default season and episode number if it has a place in that order.
 
 Silo can link a file to an episode by the **date in its name**. Name files with
 their upload date, for example TubeSync's
@@ -182,32 +187,40 @@ The plugin numbers the videos in the following order.
 1. **YouTube ID.** A matching [Pinchflat NFO](https://github.com/kieraneglin/pinchflat/blob/67d8bd5598f4461c5435bcc66fc8d02b00c607cb/lib/pinchflat/metadata/nfo_builder.ex#L49-L60)
    reserves the file's number for its video, even if the title changed, the
    video disappeared from YouTube, or YouTube gives it another date, as it
-   can for a premiere or a stream. If a video was downloaded twice, one of
-   its files gets it.
+   can for a premiere or a stream. A file dated in another year counts
+   toward that year's season. The episode keeps its publication date.
 2. **Filename title.** If there's no usable ID, a title that uniquely
    identifies one upload that day gets the file's number. The comparison
    ignores case, punctuation and spaces.
 3. **YouTube listing.** Remaining channel uploads take unused numbers from
    `99` down, newest first. A channel's uploads playlist works the same way.
    Other playlists take unused numbers from `00` up in playlist order.
-   The two-digit index allows up to 100 numbers per day.
+   The two-digit index allows up to 100 numbers per day. The plugin checks
+   all uploads for file matches before filling the remaining numbers.
+
+The plugin checks IDs across all folders before matching titles. Different
+folders can supply different episodes on the same date. When two folders
+have equally strong but conflicting matches, the first folder Silo named
+wins. Duplicate copies of one video keep all their identified numbers
+reserved, though only one copy gets an episode.
 
 Silo sends the path of one file with a series refresh. From it the plugin
 finds the series folder, and reads the videos and NFOs in that folder and in
 its `Season YYYY` folders. It keeps the folder's path in Silo's plugin state,
 because a refresh of a single season or episode sends no path. Until Silo has
-sent a path for a series, only the listing is available. If a channel is in
-two libraries that number a day differently, the folder Silo named first
-decides.
+sent a path for a series, only the listing is available.
 
-If the folder can't be read, for example while a disk isn't mounted, the
-episode lookup fails with `the series' files could not be read`. Silo keeps
-the episodes it has and tries again later. After you rename a series folder,
-refresh the series so the plugin learns the new path.
+If a known folder is offline or Silo can't save a folder path, the plugin
+returns a retryable error. Silo keeps existing episodes. Restore access and
+refresh the series to retry. After renaming a folder, refresh the series
+while the plugin is still running. It replaces the old path only if it can
+verify that the new path is the same directory. After a restart it may need
+the original path restored to distinguish a move from an offline library.
 
 Check same-day uploads with identical titles or missing NFOs, since YouTube's
 order can differ from Pinchflat's. After adding or correcting NFOs, refresh
-the series again.
+the series again. The plugin rereads an NFO when its size or modification
+time changes, or after 24 hours if both stayed the same.
 
 For date and title matching, including on older Silo builds, use the default
 **One season per year** setting and this Pinchflat output template. Existing
@@ -413,22 +426,27 @@ the IMDb ID it has; a wrong one is changed in Silo.
 
 ## Quota
 
-A key has 10,000 units a day by default. A channel search costs 100 units;
-every other call costs 1 unit per 50 results. Refreshing a channel of 1,000
-videos costs about 40 units: 20 to list it, 20 for the videos' details. The
-plugin keeps video details for a day. It keeps a listing for an hour, and
-then asks for its first page, 1 unit: when that shows no new upload and the
-same number of videos, the listing is good for another hour. Once a day it
-is listed whole again. All of this lasts while the plugin runs: Silo stops
-an idle plugin after 30 minutes, and the next scan lists the channel anew.
+[YouTube's default daily limits](https://developers.google.com/youtube/data/determine_quota_cost)
+give a project 100 searches and a separate 10,000 units for the other API
+calls this plugin makes. Each search uses one search call. Each other
+request costs one unit for up to 50 results. Refreshing a channel of 1,000
+videos costs about 40 units, 20 to list it and 20 for video details.
+
+The plugin keeps video details for a day. After an hour it checks a listing's
+first page for one unit. A change in the total size, IDs, order, titles,
+publication times or visibility triggers a full refresh. Otherwise it checks
+again in an hour and fetches the whole listing at least once a day while
+in use. A missing ordinary playlist returns an error. A channel with no
+uploads can return an empty listing. Silo stops an idle plugin after 30
+minutes, and the next scan lists the channel anew.
 
 A channel search happens only for a folder whose name holds no channel or
 playlist ID or @handle, and Silo repeats it on every scan of that folder
-until it is matched. The plugin keeps each search's answer for an hour, an
-empty one too, and the channels it found, so a folder scanned all day costs
-about 2,400 units, not
-100 per scan. Putting the ID in the folder name (`[youtube-UC...]`) avoids
-searches altogether.
+until it is matched. Concurrent searches for the same title share one
+request. The plugin keeps successful results, including empty ones, for an
+hour. A folder scanned continuously costs about 24 searches a day while
+the plugin stays running. Putting the ID in the folder name
+(`[youtube-UC...]`) avoids searches altogether.
 
 A movie costs 1 unit when Silo looks it up, and its details are then kept
 for a day. There is no search by title for movies. A name whose
@@ -436,8 +454,8 @@ bracketed tag is not a video's ID (an 11-letter word such as
 `[Compilation]` looks like one) costs 1 unit an hour while Silo keeps
 scanning it.
 
-When the quota runs out, YouTube answers `quotaExceeded` until midnight
-Pacific time, and metadata calls fail until then. The plugin tells Silo the
+When a daily limit is reached, affected calls can return `quotaExceeded`
+until midnight Pacific time. The plugin tells Silo the
 failure is temporary, as it does when YouTube cannot be reached, so Silo
 keeps retrying an unmatched folder (waiting longer each time, up to a day)
 rather than giving up on it. A missing or rejected key is reported as a
@@ -470,11 +488,10 @@ other form is shown at debug level only, which Silo's log does not keep.
 - `youtube: what Silo asked in 5 minutes`: the lookups of a busy spell,
   counted by call and outcome, a failure by its kind
   (`GetEpisodes:error(ResourceExhausted)=3` is three refused for quota).
-  With them, what the spell cost: `quota_units`, by call in `quota_by_call`
-  (`playlistItems=120 videos=118`), and `quota_units_since_start` for the
-  plugin's run so far. This is the plugin's own count of what it asked for.
-  Other users of the same key do not show in it; the Google Cloud console
-  has the key's whole day.
+  Each tally separates general `quota_units` from `search_calls` and shows
+  both in `quota_by_call` (`playlistItems=120 search=1 videos=118`).
+  The running totals are `quota_units_since_start` and `search_calls_since_start`.
+  The Google Cloud console shows usage across the whole project.
 - `youtube: episodes went back without their descriptions, runtimes and
   thumbnails`, a warning: Silo's 30 seconds ran out while a large channel's
   video details were being fetched. The episodes went back with titles and
@@ -484,9 +501,10 @@ other form is shown at debug level only, which Silo's log does not keep.
 - `youtube: NFO files could not be read`, a warning: how many of a
   [Pinchflat](#pinchflat) folder's NFOs, and the first error. Their videos are
   matched by title instead.
-- `youtube: a series' folder could not be stored`, a warning: Silo's plugin
-  state did not take the path of a Pinchflat series. The plugin tries again
-  with the next lookup.
+- `saving series folders` means Silo couldn't save the Pinchflat series'
+  paths. The lookup fails and the next lookup retries the save.
+- `all two-digit numbers for their date are taken` reports how many uploads
+  couldn't be numbered without reusing a number.
 
 ## Building from source
 
@@ -559,7 +577,7 @@ once.
 ```sh
 go test ./...
 make build-all
-# Against the real API, about 115 units:
+# Against the real API, one search and about 15 general units
 YOUTUBE_API_KEY=... go test -run TestLive -v ./provider/
 ```
 

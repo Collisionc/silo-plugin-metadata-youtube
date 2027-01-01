@@ -24,7 +24,9 @@ func statusError(err error) error {
 	if err == nil {
 		return nil
 	}
-	if _, ok := status.FromError(err); ok {
+	// A failed folder lookup or write is retryable even when the backing
+	// store returned a gRPC error with a different code.
+	if _, ok := status.FromError(err); ok && !errors.Is(err, provider.ErrFilesUnread) {
 		return err
 	}
 	return status.Error(statusCode(err), err.Error())

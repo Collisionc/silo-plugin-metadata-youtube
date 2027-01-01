@@ -16,7 +16,7 @@ import (
 )
 
 // TestLive checks the plugin against the real YouTube Data API. It runs only
-// when YOUTUBE_API_KEY is set, and spends about 115 quota units:
+// when YOUTUBE_API_KEY is set, and uses one search and about 15 general units.
 //
 //	YOUTUBE_API_KEY=... go test -run TestLive -v ./provider/
 func TestLive(t *testing.T) {
@@ -101,8 +101,8 @@ func TestLive(t *testing.T) {
 
 	// A listing an hour old is checked by its first page, one call, when
 	// YouTube gives the playlist's size and the page is as it was.
-	total, byCall := usage.Take()
-	t.Logf("so far: %d quota units (%s)", total, byCall)
+	total, searches, byCall := usage.TakeCounts()
+	t.Logf("so far: %d general units and %d searches (%s)", total, searches, byCall)
 	p.now = func() time.Time { return time.Now().Add(listingTTL + time.Minute) }
 	if _, err := p.Seasons(ctx, channelID); err != nil {
 		t.Fatalf("seasons, an hour on: %v", err)

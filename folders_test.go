@@ -210,6 +210,25 @@ func TestPinchflatSeasonRefreshInTheNextProcess(t *testing.T) {
 	}
 }
 
+func TestPinchflatFirstSaveMustSucceedBeforeReturningNumbers(t *testing.T) {
+	_, _, file := pinchflatChannel(t)
+	host := connectHost(t)
+	settings := map[string]any{"api_key": "k", "seasons": "pinchflat"}
+	s := configuredWith(t, settings)
+	host.set(func() { host.down = true })
+	got, err := s.GetMetadata(t.Context(), &pluginv1.GetMetadataRequest{ItemType: "series", ProviderId: babish, FilePath: file})
+	if got.GetItem() != nil || status.Code(err) != codes.Unavailable {
+		t.Fatalf("initial save: item = %v, err = %v", got.GetItem(), err)
+	}
+	episodes, err := s.GetEpisodes(t.Context(), &pluginv1.GetEpisodesRequest{SeriesProviderId: babish, SeasonNumber: 2016})
+	if len(episodes.GetEpisodes()) != 0 || status.Code(err) != codes.Unavailable {
+		t.Fatalf("while save pending: episodes = %v, err = %v", episodes.GetEpisodes(), err)
+	}
+	host.set(func() { host.down = false })
+	checkBabish(t, s, "pathless retry")
+	checkBabish(t, configuredWith(t, settings), "after restart")
+}
+
 // A large channel's first listing outlasts Silo's wait for the series. Silo
 // then asks for the episodes, which must have the files' numbers.
 func TestPinchflatSeriesLookupOutOfTime(t *testing.T) {

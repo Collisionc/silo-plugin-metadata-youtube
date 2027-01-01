@@ -239,6 +239,9 @@ func TestTallyCountsQuotaUnits(t *testing.T) {
 	log := captureLog(t)
 	fakeAPI(t)
 	s := configured(t)
+	if _, err := s.Search(t.Context(), &pluginv1.SearchMetadataRequest{Query: "No matches", ItemType: "series"}); err != nil {
+		t.Fatal(err)
+	}
 	ids, _ := structpb.NewStruct(map[string]any{"youtube": "UCA94TZluH5eQtkQpaCZQfRw"})
 	if _, err := s.GetEpisodes(context.Background(), &pluginv1.GetEpisodesRequest{ProviderIds: ids, SeasonNumber: 2024}); err != nil {
 		t.Fatal(err)
@@ -246,8 +249,9 @@ func TestTallyCountsQuotaUnits(t *testing.T) {
 	log.tally()
 	lines := log.lines(t)
 	last := lines[len(lines)-1]
-	if last["quota_units"] != float64(3) || last["quota_by_call"] != "channels=1 playlistItems=1 videos=1" || last["quota_units_since_start"] != float64(3) {
-		t.Errorf("tally = %v, want 3 units: the channel, its listing and the video", last)
+	if last["quota_units"] != float64(3) || last["quota_by_call"] != "channels=1 playlistItems=1 search=1 videos=1" || last["quota_units_since_start"] != float64(3) ||
+		last["search_calls"] != float64(1) || last["search_calls_since_start"] != float64(1) {
+		t.Errorf("tally = %v, want 3 general units and one search", last)
 	}
 
 	// Answered from what is kept: a lookup, and no units.
@@ -257,7 +261,8 @@ func TestTallyCountsQuotaUnits(t *testing.T) {
 	log.tally()
 	lines = log.lines(t)
 	last = lines[len(lines)-1]
-	if last["quota_units"] != float64(0) || last["quota_by_call"] != "" || last["quota_units_since_start"] != float64(3) {
-		t.Errorf("second tally = %v, want no units and 3 since the start", last)
+	if last["quota_units"] != float64(0) || last["quota_by_call"] != "" || last["quota_units_since_start"] != float64(3) ||
+		last["search_calls"] != float64(0) || last["search_calls_since_start"] != float64(1) {
+		t.Errorf("second tally = %v, want no new usage and 3 units plus one search since the start", last)
 	}
 }

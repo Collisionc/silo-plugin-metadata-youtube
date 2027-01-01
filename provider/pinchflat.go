@@ -71,15 +71,14 @@ func (p *Provider) PinchflatVideoID(path string) string {
 	return id
 }
 
-// matchPinchflat gives a series' uploads the numbers its files have. listing
-// is the whole listing in Pinchflat order, which is cached and stays as it
-// is. Without a folder to look in, the listing's own numbers stand.
-func (p *Provider) matchPinchflat(ctx context.Context, id string, listing []NumberedUpload) ([]NumberedUpload, error) {
+// matchPinchflat gives a series' uploads the numbers its files have.
+// Without any files to match, use the cached discovery order alone.
+func (p *Provider) matchPinchflat(ctx context.Context, id string, l listing) ([]NumberedUpload, error) {
 	folders, err := p.foldersOf(ctx, id)
-	if err != nil || len(folders) == 0 {
-		return listing, err
+	if err != nil {
+		return nil, err
 	}
-	var files []pinchflatFile
+	var files [][]pinchflatFile
 	for _, folder := range folders {
 		found, err := p.pinchflatFiles(ctx, folder)
 		switch {
@@ -90,31 +89,26 @@ func (p *Provider) matchPinchflat(ctx context.Context, id string, listing []Numb
 		case err != nil:
 			return nil, fmt.Errorf("%w: %w", ErrFilesUnread, err)
 		}
-		files = append(files, onOtherDays(files, found)...)
+		if len(found) > 0 {
+			files = append(files, found)
+		}
 	}
-	return numberByFiles(listing, files), nil
+	if len(files) == 0 {
+		return l.uploads, nil
+	}
+	return numberByFiles(l.candidates(), files...), nil
 }
 
 // day is the year and MMDD a number stands for.
 func (n EpisodeNumber) day() EpisodeNumber { return EpisodeNumber{n.Season, n.Number / 100} }
 
-// onOtherDays returns the found files of the days that files has none of. Two
-// folders of one channel can number a day differently, and Silo does not say
-// which it asks about: the first folder with files of a day decides it.
-func onOtherDays(files, found []pinchflatFile) []pinchflatFile {
-	taken := make(map[EpisodeNumber]bool)
-	for _, file := range files {
-		taken[file.day()] = true
-	}
-	return slices.DeleteFunc(found, func(file pinchflatFile) bool { return taken[file.day()] })
-}
-
-// numberByFiles numbers uploads as their files are numbered. The YouTube IDs
+// numberByFiles needs every dated candidate, including uploads that would
+// fall outside the daily limit without file matches. The YouTube IDs
 // go first, on any date: a premiere's or stream's upload date can differ from
 // the date YouTube published it. Then titles that only one upload of the
 // file's date has. The other uploads take the numbers of their date that are
 // left, in the order Pinchflat discovers videos.
-func numberByFiles(listing []NumberedUpload, files []pinchflatFile) []NumberedUpload {
+func numberByFiles(listing []NumberedUpload, folders ...[]pinchflatFile) []NumberedUpload {
 	listed := make(map[string]EpisodeNumber, len(listing))
 	type titleOnDay struct {
 		day   EpisodeNumber
@@ -136,11 +130,32 @@ func numberByFiles(listing []NumberedUpload, files []pinchflatFile) []NumberedUp
 
 	assigned := make(map[string]EpisodeNumber)
 	reserved := make(map[EpisodeNumber]bool)
-	// assign binds videos to the numbers their files claim. Nothing in it may
-	// depend on the order of the files or of a map.
-	assign := func(claims map[EpisodeNumber]string) {
+	// At equal confidence the first folder wins an actual conflict. Within
+	// one folder the result must not depend on directory or map order.
+	assign := func(files []pinchflatFile, exact bool) {
+		claims := make(map[EpisodeNumber]string)
+		for _, file := range files {
+			number := file.EpisodeNumber
+			if reserved[number] || (file.videoID != "") != exact {
+				continue
+			}
+			id := file.videoID
+			if !exact {
+				id = titles[titleOnDay{file.day(), file.title}]
+				if id == "" {
+					continue
+				}
+			}
+			if other, found := claims[number]; found && other != id {
+				id = "" // conflicting files in this folder
+			}
+			claims[number] = id
+		}
 		bound := make(map[string]EpisodeNumber)
 		for number, id := range claims {
+			// A duplicate copy or a video gone from YouTube still occupies
+			// its number. A guess must never put another video there.
+			reserved[number] = true
 			day, known := listed[id]
 			if _, done := assigned[id]; !known || done {
 				continue
@@ -154,37 +169,14 @@ func numberByFiles(listing []NumberedUpload, files []pinchflatFile) []NumberedUp
 		}
 		for id, number := range bound {
 			assigned[id] = number
-			reserved[number] = true
 		}
 	}
-	// Two files that give one number to different videos settle nothing.
-	claim := func(claims map[EpisodeNumber]string, number EpisodeNumber, id string) {
-		if other, found := claims[number]; found && other != id {
-			id = ""
-		}
-		claims[number] = id
+	for _, files := range folders {
+		assign(files, true)
 	}
-
-	byID := make(map[EpisodeNumber]string)
-	for _, file := range files {
-		if file.videoID != "" {
-			claim(byID, file.EpisodeNumber, file.videoID)
-			// A private or deleted video's NFO still owns its number.
-			reserved[file.EpisodeNumber] = true
-		}
+	for _, files := range folders {
+		assign(files, false)
 	}
-	assign(byID)
-	byTitle := make(map[EpisodeNumber]string)
-	for _, file := range files {
-		if file.videoID != "" || reserved[file.EpisodeNumber] {
-			continue
-		}
-		id := titles[titleOnDay{file.day(), file.title}]
-		if _, done := assigned[id]; id != "" && !done {
-			claim(byTitle, file.EpisodeNumber, id)
-		}
-	}
-	assign(byTitle)
 
 	out := make([]NumberedUpload, 0, len(listing))
 	for len(listing) > 0 {
@@ -253,7 +245,7 @@ func (p *Provider) pinchflatFiles(ctx context.Context, folder string) ([]pinchfl
 	if err != nil {
 		return nil, err
 	}
-	return slices.Clone(files.([]pinchflatFile)), nil
+	return files.([]pinchflatFile), nil
 }
 
 func (p *Provider) readPinchflatFiles(ctx context.Context, folder string) ([]pinchflatFile, error) {
@@ -362,8 +354,8 @@ const nfoSettled = 2 * time.Second
 
 // nfoVideoID returns the YouTube ID in an episode's NFO. Unrelated IDs,
 // broken XML and stale sidecars whose numbers disagree with the actual file
-// name have none; err says only that a file could not be read. An NFO is
-// parsed again only once it has changed: a channel has thousands.
+// name have none; err says only that a file could not be read. Unchanged
+// size and modification time avoid a re-read for up to detailTTL.
 func (p *Provider) nfoVideoID(root *os.Root, name string, number EpisodeNumber) (string, error) {
 	const limit = 256 << 10
 	info, err := root.Lstat(name)
@@ -381,7 +373,7 @@ func (p *Provider) nfoVideoID(root *os.Root, name string, number EpisodeNumber) 
 	known, ok := p.nfos[key]
 	p.mu.Unlock()
 	record := known.value
-	if !ok || record.size != info.Size() || !record.modified.Equal(info.ModTime()) {
+	if !ok || !p.now().Before(known.expires) || record.size != info.Size() || !record.modified.Equal(info.ModTime()) {
 		f, err := root.Open(name)
 		if err != nil {
 			return "", err

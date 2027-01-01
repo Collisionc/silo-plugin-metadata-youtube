@@ -293,7 +293,7 @@ func (s *metadataServer) GetMetadata(ctx context.Context, req *pluginv1.GetMetad
 			Runtime:     int32(provider.RuntimeMinutes(video.ContentDetails.Duration)),
 			ProviderIds: ids,
 			PosterPath:  video.Snippet.Thumbnails.Best().URL,
-			ReleaseDate: dateOnly(video.Snippet.PublishedAt),
+			ReleaseDate: p.UploadDate(video.Snippet.PublishedAt),
 		}}, nil
 	case "movie":
 		movie, err := p.Movie(ctx, id)
@@ -771,14 +771,6 @@ func idStruct(id string) (*structpb.Struct, error) {
 		return nil, nil
 	}
 	return structpb.NewStruct(map[string]any{provider.ProviderKey: id})
-}
-
-func dateOnly(rfc3339 string) string {
-	t := youtube.ParseTime(rfc3339)
-	if t.IsZero() {
-		return ""
-	}
-	return t.UTC().Format(time.DateOnly)
 }
 
 // The SDK loads the embedded manifest, stamps the version and the binary's

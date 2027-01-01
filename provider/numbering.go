@@ -55,7 +55,8 @@ func ParseSeasonMode(value string) SeasonMode {
 
 // Number defaults to ZeroQI's Absolute Series Scanner numbering. The year
 // is the season and the episode number is MMDDxx, counting up from 01 in
-// upload order. SingleSeason puts the year before MMDDxx in season 1.
+// upload order. The 100th upload takes 00 so the first 99 keep their numbers.
+// SingleSeason puts the year before MMDDxx in season 1.
 //
 // Pinchflat assigns indexes in discovery order. We approximate a fresh
 // index from YouTube's current listing (see pinchflatDay).
@@ -63,6 +64,12 @@ func ParseSeasonMode(value string) SeasonMode {
 // Uploads without a publish time cannot be placed and are left out. The
 // result is sorted by season and episode.
 func Number(uploads []Upload, loc *time.Location, mode SeasonMode) []NumberedUpload {
+	return numberWithoutFiles(datedUploads(uploads, loc, mode), mode)
+}
+
+// datedUploads keeps every candidate until we know which ones have files.
+// Episode is the base number of the date, without the daily index.
+func datedUploads(uploads []Upload, loc *time.Location, mode SeasonMode) []NumberedUpload {
 	if loc == nil {
 		loc = time.UTC
 	}
@@ -103,7 +110,11 @@ func Number(uploads []Upload, loc *time.Location, mode SeasonMode) []NumberedUpl
 		return a.VideoID < b.VideoID
 	})
 
-	out := sorted[:0]
+	return sorted
+}
+
+func numberWithoutFiles(sorted []NumberedUpload, mode SeasonMode) []NumberedUpload {
+	out := make([]NumberedUpload, 0, len(sorted))
 	for len(sorted) > 0 {
 		end := 1
 		for end < len(sorted) && sorted[end].AirDate == sorted[0].AirDate {
@@ -114,9 +125,13 @@ func Number(uploads []Upload, loc *time.Location, mode SeasonMode) []NumberedUpl
 		first := 1
 		if mode == Pinchflat {
 			day, first = pinchflatDay(day)
+		} else if len(day) > maxDailyIndex {
+			// Emit 00 first to keep the result sorted by episode number.
+			out = append(out, day[maxDailyIndex])
+			day = day[:maxDailyIndex]
 		}
 		for i, upload := range day {
-			upload.Episode += min(first+i, maxDailyIndex)
+			upload.Episode += first + i
 			out = append(out, upload)
 		}
 	}

@@ -134,24 +134,56 @@ func TestPinchflatStoreFailure(t *testing.T) {
 	if episodes, err := p.EpisodesIn(t.Context(), channelID, 2024, SeasonsByYear); !errors.Is(err, ErrFilesUnread) {
 		t.Errorf("year order: episodes = %+v, err = %v", episodes, err)
 	}
-	if seasons, err := p.Seasons(t.Context(), channelID); err != nil || len(seasons) != 3 {
-		t.Errorf("seasons = %+v, %v: the listing still names them", seasons, err)
+	if seasons, err := p.Seasons(t.Context(), channelID); !errors.Is(err, ErrFilesUnread) {
+		t.Errorf("seasons = %+v, %v: the listing alone can miss a season", seasons, err)
 	}
 
-	warned := 0
-	p.warn = func(string, ...any) { warned++ }
 	p.RememberSeriesFile(channelID, file)
-	wantNumbers(t, p, "folder named, store down", asOnDisk)
-	if warned != 1 {
-		t.Errorf("warnings = %d, want 1 for the folder that was not stored", warned)
+	if got, err := p.SeriesDetail(t.Context(), channelID); got != nil || !errors.Is(err, ErrFilesUnread) || !errors.Is(err, down) {
+		t.Errorf("unpersisted folder: detail = %+v, err = %v", got, err)
+	}
+	if episodes, err := p.Episodes(t.Context(), channelID, 2024); len(episodes) != 0 || !errors.Is(err, ErrFilesUnread) {
+		t.Errorf("unpersisted folder: episodes = %+v, err = %v", episodes, err)
 	}
 	other := t.TempDir()
 	localFile(t, other, "s2024e010298 - Winter Run.nfo", nfoEpisode("0bNNs5GTru0", 10298))
 	p.RememberSeriesFile(channelID, localFile(t, other, "s2024e010298 - Winter Run.mp4", ""))
-	wantNumbers(t, p, "a second folder named, store down", asOnDisk)
+	if _, err := p.Episodes(t.Context(), channelID, 2024); !errors.Is(err, ErrFilesUnread) {
+		t.Errorf("unpersisted second folder: err = %v", err)
+	}
 	store.fail(nil)
 	wantNumbers(t, p, "store back", asOnDisk)
+	if len(store.series[channelID]) != 2 {
+		t.Errorf("stored folders = %v, want both pending folders", store.series[channelID])
+	}
 	wantNumbers(t, restarted(p), "after a restart", asOnDisk)
+}
+
+// One mounted library is not evidence that a second one has been removed.
+func TestPinchflatTemporaryOutageKeepsBothFolders(t *testing.T) {
+	p, store, folder, file := pinchflatLibrary(t)
+	other := t.TempDir()
+	otherFile := localFile(t, other, "s2025e102199 - Newest.mp4", "")
+	p.RememberSeriesFile(channelID, file)
+	p.RememberSeriesFile(channelID, otherFile)
+	wantNumbers(t, p, "both mounted", asOnDisk)
+	offline := folder + ".offline"
+	if err := os.Rename(folder, offline); err != nil {
+		t.Fatal(err)
+	}
+	for _, current := range []*Provider{p, restarted(p)} {
+		current.RememberSeriesFile(channelID, otherFile)
+		if got, err := current.Episodes(t.Context(), channelID, 2024); len(got) != 0 || !errors.Is(err, ErrFilesUnread) {
+			t.Fatalf("while offline: episodes = %+v, err = %v", got, err)
+		}
+		if got := store.series[channelID]; !slices.Equal(got, []string{folder, other}) {
+			t.Fatalf("stored folders while offline = %q", got)
+		}
+	}
+	if err := os.Rename(offline, folder); err != nil {
+		t.Fatal(err)
+	}
+	wantNumbers(t, restarted(p), "restored without another path", asOnDisk)
 }
 
 // The disk is away, or the folder was renamed and no series refresh has come.
@@ -215,6 +247,20 @@ func TestPinchflatTwoFoldersOfOneChannel(t *testing.T) {
 	if got, err := p.Episodes(t.Context(), channelID, 2023); err != nil || len(got) != 2 || got[0].Number != 60142 {
 		t.Errorf("2023 = %+v, %v; want the second folder's number for its own day", got, err)
 	}
+}
+
+func TestPinchflatSameDayInMultipleFolders(t *testing.T) {
+	p, _, _, _ := pinchflatLibrary(t)
+	first, second := t.TempDir(), t.TempDir()
+	p.RememberSeriesFile(channelID, localFile(t, first, "s2024e010299 - Old title.mp4", ""))
+	p.RememberSeriesFile(channelID, localFile(t, second, "s2024e010298 - Second that day.mp4", ""))
+	localFile(t, second, "s2024e010298 - Second that day.nfo", nfoEpisode("lateday0102", 10298))
+	wantNumbers(t, p, "different numbers", asOnDisk)
+
+	// An exact ID in a later folder also wins over an earlier title that
+	// claims the same number.
+	localFile(t, first, "s2024e010298 - Mario's Winter Run.mp4", "")
+	wantNumbers(t, restarted(p), "NFO over title", asOnDisk)
 }
 
 // A library in another order does not use the folder, so nothing is stored
@@ -281,6 +327,11 @@ func TestPinchflatNFOOnAnotherDate(t *testing.T) {
 	if err != nil || len(seasons) != 4 || seasons[0].Number != 2022 || seasons[0].Count != 1 {
 		t.Errorf("seasons = %+v, %v", seasons, err)
 	}
+	detail, err := p.SeriesDetail(t.Context(), channelID)
+	if err != nil || detail.Seasons != len(seasons) || !slices.Equal(detail.Years, []int{2023, 2024, 2025}) ||
+		detail.FirstAirDate != "2023-06-01" || detail.LastAirDate != "2025-10-21" {
+		t.Errorf("series = %+v, %v: count the four seasons and preserve the publication dates", detail, err)
+	}
 	all, err := p.Episodes(t.Context(), channelID, 0)
 	if err != nil || len(all) != 5 {
 		t.Errorf("all = %+v, %v; want each of the 5 videos once", all, err)
@@ -297,7 +348,7 @@ func TestPinchflatDuplicateOnAnotherDate(t *testing.T) {
 	uploads := []Upload{{VideoID: "A", Published: at("2024-01-02T10:00:00Z")}}
 	files := []pinchflatFile{{EpisodeNumber{2023, 10199}, "", "A"}, onJan2(99, "", "A")}
 	for range 2 {
-		got := numberByFiles(Number(uploads, time.UTC, Pinchflat), files)
+		got := numberByFiles(datedUploads(uploads, time.UTC, Pinchflat), files)
 		if len(got) != 1 || got[0].Season != 2024 || got[0].Episode != 10299 {
 			t.Errorf("got %+v", got)
 		}
@@ -317,7 +368,7 @@ func TestPinchflatNFOWithForbiddenCharacters(t *testing.T) {
 	}
 }
 
-// An NFO is read again when it has changed, and only then.
+// Stable timestamps are trusted only for the lifetime of a cache entry.
 func TestPinchflatNFOIsReadOnce(t *testing.T) {
 	p, _ := newTestProvider(t)
 	dir := t.TempDir()
@@ -353,6 +404,12 @@ func TestPinchflatNFOIsReadOnce(t *testing.T) {
 	read("0bNNs5GTru0", now)
 	if got := read("dec31video1", now); got != "dec31video1" {
 		t.Errorf("written twice just now: id = %q", got)
+	}
+	read("0bNNs5GTru0", hourAgo)
+	later := p.now().Add(detailTTL)
+	p.now = func() time.Time { return later }
+	if got := read("lateday0102", hourAgo); got != "lateday0102" {
+		t.Errorf("same size and time after expiry: id = %q", got)
 	}
 }
 

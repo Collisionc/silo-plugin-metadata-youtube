@@ -33,6 +33,7 @@ func TestStatusCodesSiloRetriesBy(t *testing.T) {
 		"no answer":     {fmt.Errorf("%w: dial tcp: no such host", youtube.ErrRequestFailed), codes.Unavailable},
 		"not JSON":      {fmt.Errorf("%w: decoding response: unexpected <", youtube.ErrRequestFailed), codes.Unavailable},
 		"still listing": {fmt.Errorf("%w (listing)", provider.ErrStillWorking), codes.Unavailable},
+		"folder store":  {fmt.Errorf("%w: %w", provider.ErrFilesUnread, status.Error(codes.Aborted, "write failed")), codes.Unavailable},
 		"no key":        {youtube.ErrNoAPIKey, codes.FailedPrecondition},
 		"bad key":       {&youtube.APIError{Status: 400, Message: "API key not valid."}, codes.FailedPrecondition},
 		"not found":     {&youtube.APIError{Status: 404, Message: "Playlist not found"}, codes.NotFound},

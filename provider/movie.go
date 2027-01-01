@@ -57,8 +57,8 @@ func (p *Provider) movieFromVideo(video youtube.Video) *Movie {
 // SearchMovies finds the video a movie's title (or an administrator's search)
 // names: a YouTube ID already stored for the item, else the ID in a video URL
 // or in a tag of the title, "Title [0bNNs5GTru0]" or "{youtube-0bNNs5GTru0}".
-// There is no search by title: it would cost 100 quota units to guess at one
-// video among billions. One call (1 unit) asks YouTube which of the IDs the
+// Searching for one video among billions by title would use the limited
+// search allowance. One call (1 unit) asks YouTube which of the IDs the
 // title may hold exist, and the answer, a miss too, is kept for an hour:
 // Silo searches again each time it scans a file it has not matched.
 //

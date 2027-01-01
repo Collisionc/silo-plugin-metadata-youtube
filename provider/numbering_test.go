@@ -77,6 +77,27 @@ func TestPinchflatGroupsByLocalDay(t *testing.T) {
 	}
 }
 
+func TestHundredthUploadKeepsPreviousNumbers(t *testing.T) {
+	start := at("2024-01-02T00:00:00Z")
+	var uploads []Upload
+	for i := range 101 {
+		uploads = append(uploads, Upload{VideoID: strconv.Itoa(i + 1), Published: start.Add(time.Duration(i) * time.Minute)})
+	}
+	uploads = append(uploads, Upload{VideoID: "tomorrow", Published: start.AddDate(0, 0, 1)})
+	for mode, base := range map[SeasonMode]int{SeasonsByYear: 10200, SingleSeason: 2024010200} {
+		got := Number(uploads, time.UTC, mode)
+		if len(got) != 101 || got[0].Episode != base || got[0].VideoID != "100" ||
+			got[100].Episode != base+101 || got[100].VideoID != "tomorrow" {
+			t.Fatalf("%s: day boundaries are wrong, got %d uploads", mode, len(got))
+		}
+		for i := 1; i <= 99; i++ {
+			if got[i].Episode != base+i || got[i].VideoID != strconv.Itoa(i) {
+				t.Errorf("%s: upload %d moved: %+v", mode, i, got[i])
+			}
+		}
+	}
+}
+
 func TestPinchflatTwoDigitLimit(t *testing.T) {
 	start := at("2024-01-02T00:00:00Z")
 	for _, playlist := range []bool{false, true} {

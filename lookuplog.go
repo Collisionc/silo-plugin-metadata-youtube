@@ -59,8 +59,8 @@ type lookupLog struct {
 	sampled map[string]int
 	pending bool
 	after   func(time.Duration, func())
-	// spent is the quota units counted since the plug-in started.
-	spent int
+	// General quota units and search calls since the plug-in started.
+	spent, searches int
 }
 
 func newLookupLog() *lookupLog {
@@ -136,13 +136,15 @@ func (l *lookupLog) logTally() {
 	}
 	// What the spell cost, as the plugin counted it: the calls answering these
 	// lookups, and any a listing made in the background since the last tally.
-	units, byCall := quota.Take()
+	units, searches, byCall := quota.TakeCounts()
 	l.mu.Lock()
 	l.spent += units
-	spent := l.spent
+	l.searches += searches
+	spent, totalSearches := l.spent, l.searches
 	l.mu.Unlock()
 	logger.Info("youtube: what Silo asked in 5 minutes", "lookups", total, "by_kind_and_outcome", strings.Join(parts, " "),
-		"quota_units", units, "quota_by_call", byCall, "quota_units_since_start", spent)
+		"quota_units", units, "quota_by_call", byCall, "quota_units_since_start", spent,
+		"search_calls", searches, "search_calls_since_start", totalSearches)
 }
 
 // outcomeOf names what a lookup came to from what it was asked about and how

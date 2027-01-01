@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/collisionc/silo-plugin-metadata-youtube/youtube"
@@ -42,6 +43,8 @@ type fakeYouTube struct {
 	newUpload bool
 	// noTotals leaves a playlist's size out of its pages.
 	noTotals bool
+	// page overrides the normal playlist response. A nil result means 404.
+	page func(token string) map[string]any
 	// kids marks the channel made for kids.
 	kids bool
 	// keywords are the channel's own.
@@ -141,6 +144,18 @@ func (f *fakeYouTube) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			body = map[string]any{"items": []any{}}
 		}
 	case "playlistItems":
+		f.mu.Lock()
+		override := f.page
+		f.mu.Unlock()
+		if override != nil {
+			page := override(q.Get("pageToken"))
+			if page == nil {
+				http.Error(w, `{"error":{"code":404,"message":"Playlist not found","errors":[{"reason":"playlistNotFound"}]}}`, http.StatusNotFound)
+				return
+			}
+			body = page
+			break
+		}
 		page := playlistPage(q.Get("playlistId"), q.Get("pageToken"))
 		f.mu.Lock()
 		total := 6
@@ -266,7 +281,7 @@ func TestSearchByFolderTagLooksTheChannelUp(t *testing.T) {
 		t.Errorf("poster = %q, want the largest avatar", hits[0].ImageURL)
 	}
 	if fake.count("search") != 0 {
-		t.Error("an ID in the folder name must not spend 100 units on a search")
+		t.Error("an ID in the folder name must avoid a search")
 	}
 }
 
@@ -321,7 +336,7 @@ func TestSearchFolderTagsAsSiloPassesThem(t *testing.T) {
 		t.Errorf("aliases = %q", hits[0].Aliases)
 	}
 	if fake.count("search") != 0 {
-		t.Error("an ID in the folder name must not spend 100 units on a search")
+		t.Error("an ID in the folder name must avoid a search")
 	}
 	if fake.count("channels") != 2 {
 		t.Errorf("channels calls = %d, want 2: the rebuilt candidates go in one lookup", fake.count("channels"))
@@ -385,9 +400,8 @@ func TestUploadsPlaylistSeries(t *testing.T) {
 	}
 }
 
-// Silo searches again on every scan of a folder it has not matched; each
-// free-text search costs 100 units, so the answer - an empty one too - is kept
-// for an hour.
+// Silo searches again on every scan of an unmatched folder. Even an empty
+// answer is kept for an hour to save the daily search allowance.
 func TestSearchByTitleIsAskedOnceAnHour(t *testing.T) {
 	p, fake := newTestProvider(t)
 	ctx := context.Background()
@@ -429,6 +443,46 @@ func TestSearchByTitleIsAskedOnceAnHour(t *testing.T) {
 	if fake.count("search") != 3 {
 		t.Errorf("searches = %d, want 3: an hour later it is asked again", fake.count("search"))
 	}
+}
+
+// An in-memory transport lets synctest wait until all callers have joined
+// the cold search before releasing its answer.
+type searchTransport struct {
+	release chan struct{}
+	calls   int
+	mu      sync.Mutex
+}
+
+func (s *searchTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	s.mu.Lock()
+	s.calls++
+	s.mu.Unlock()
+	<-s.release
+	w := httptest.NewRecorder()
+	_, _ = w.WriteString(`{"items":[]}`)
+	return w.Result(), nil
+}
+
+func TestConcurrentSearchSharesOneRequest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		transport := &searchTransport{release: make(chan struct{})}
+		client := youtube.NewClient("", testKey, &http.Client{Transport: transport})
+		p := New(client, time.UTC)
+		for i := range 8 {
+			go func() {
+				query := []string{"Same channel", "same  CHANNEL"}[i%2]
+				if _, err := p.Search(t.Context(), query, nil); err != nil {
+					t.Error(err)
+				}
+			}()
+		}
+		synctest.Wait()
+		close(transport.release)
+		synctest.Wait()
+		if transport.calls != 1 {
+			t.Errorf("eight overlapping searches made %d calls", transport.calls)
+		}
+	})
 }
 
 func TestSearchFailureIsNotKept(t *testing.T) {
@@ -587,6 +641,87 @@ func TestListingIsCheckedByItsFirstPage(t *testing.T) {
 	seasons()
 	if calls() != 9 {
 		t.Errorf("a day later: %d calls, want 9 (listed whole whatever its first page says)", calls())
+	}
+}
+
+func TestFirstPageUpdatesWithTheSameID(t *testing.T) {
+	p, fake := newTestProvider(t)
+	now := time.Now()
+	p.now = func() time.Time { return now }
+	series := &Series{ID: playlistID, PlaylistID: playlistID, Kind: youtube.RefPlaylist}
+	const id = "newestvid01"
+	refresh := func(title, date, privacy string) []NumberedUpload {
+		t.Helper()
+		fake.set(func() {
+			fake.page = func(string) map[string]any {
+				return map[string]any{
+					"pageInfo": map[string]int{"totalResults": 1},
+					"items":    []any{item(id, title, date, privacy)},
+				}
+			}
+		})
+		now = now.Add(listingTTL)
+		got, err := p.Listing(t.Context(), series)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	const published = "2024-01-01T12:00:00Z"
+	if got := refresh("First", published, "private"); len(got) != 0 {
+		t.Fatalf("private = %+v", got)
+	}
+	if got := refresh("First", published, "public"); len(got) != 1 {
+		t.Fatalf("became public = %+v", got)
+	}
+	if _, found, err := p.Video(t.Context(), id); err != nil || !found {
+		t.Fatalf("caching details: found = %v, err = %v", found, err)
+	}
+	if got := refresh("Edited", published, "public"); len(got) != 1 || got[0].Title != "Edited" {
+		t.Errorf("new title = %+v", got)
+	}
+	if _, ok := p.videos[id]; ok {
+		t.Error("old video details would override the new title")
+	}
+	if got := refresh("Edited", "2023-12-31T12:00:00Z", "public"); len(got) != 1 || got[0].Season != 2023 {
+		t.Errorf("new date = %+v", got)
+	}
+	if got := refresh("Edited", "", "public"); len(got) != 0 {
+		t.Errorf("removed date = %+v", got)
+	}
+}
+
+func TestMissingPlaylistDoesNotReplaceCachedListing(t *testing.T) {
+	p, fake := newTestProvider(t)
+	now := time.Now()
+	p.now = func() time.Time { return now }
+	if got, err := p.Seasons(t.Context(), playlistID); err != nil || len(got) != 3 {
+		t.Fatalf("original seasons = %+v, err = %v", got, err)
+	}
+	fake.set(func() { fake.page = func(string) map[string]any { return nil } })
+	now = now.Add(listingTTL + time.Second)
+	_, err := p.Seasons(t.Context(), playlistID)
+	var apiErr *youtube.APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != 404 || len(p.listings[playlistID].value.uploads) != 5 {
+		t.Errorf("missing playlist: err = %v, cached uploads = %d", err, len(p.listings[playlistID].value.uploads))
+	}
+	for _, id := range []string{channelID, uploadsID} {
+		if got, err := p.Seasons(t.Context(), id); err != nil || len(got) != 0 {
+			t.Errorf("empty channel %s: seasons = %+v, err = %v", id, got, err)
+		}
+	}
+	fake.set(func() { fake.page = nil })
+	if got, err := p.Seasons(t.Context(), playlistID); err != nil || len(got) != 3 {
+		t.Errorf("immediate retry = %+v, err = %v", got, err)
+	}
+	now = now.Add(listingTTL)
+	if got, err := p.Seasons(t.Context(), channelID); err != nil || len(got) != 3 {
+		t.Fatalf("channel with uploads = %+v, err = %v", got, err)
+	}
+	fake.set(func() { fake.page = func(string) map[string]any { return nil } })
+	now = now.Add(listingTTL)
+	if _, err := p.Seasons(t.Context(), channelID); !errors.As(err, &apiErr) || apiErr.Status != 404 {
+		t.Errorf("previously populated uploads playlist: err = %v, want 404", err)
 	}
 }
 

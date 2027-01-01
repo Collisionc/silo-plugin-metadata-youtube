@@ -63,7 +63,7 @@
           {
             "key": "api_key",
             "label": "API key",
-            "description": "A YouTube Data API v3 key. The default quota (10,000 units a day) covers listing thousands of videos a day; a channel search costs 100 units.",
+            "description": "A YouTube Data API v3 key. The default daily limits per project are 100 searches and 10,000 units for other requests.",
             "control": "ADMIN_FORM_CONTROL_PASSWORD",
             "secret": true
           },

@@ -113,9 +113,8 @@ func TestEveryCallNamesItsFields(t *testing.T) {
 	}
 }
 
-// The client counts what its calls cost: a unit each, 100 for a search, an
-// error the API answers too, and nothing for a call refused for quota or
-// one that reached no server.
+// Searches and other reads use separate quotas. Count an error the API
+// answers, excluding quota refusals and calls that reached no server.
 func TestUsageCountsQuotaUnits(t *testing.T) {
 	var refuse atomic.Value
 	refuse.Store("")
@@ -136,8 +135,8 @@ func TestUsageCountsQuotaUnits(t *testing.T) {
 	_, _ = c.PlaylistPage(ctx, "UUBR8-60-B28hp2BmDPdntcQ", "")
 	_, _ = c.PlaylistPage(ctx, "UUBR8-60-B28hp2BmDPdntcQ", "page2")
 	_, _ = c.SearchChannels(ctx, "name", 5)
-	if total, byCall := usage.Take(); total != 103 || byCall != "channels=1 playlistItems=2 search=100" {
-		t.Errorf("usage = %d (%s), want 103 (channels=1 playlistItems=2 search=100)", total, byCall)
+	if total, searches, byCall := usage.TakeCounts(); total != 3 || searches != 1 || byCall != "channels=1 playlistItems=2 search=1" {
+		t.Errorf("usage = %d general, %d searches (%s), want 3 general and 1 search", total, searches, byCall)
 	}
 	if total, byCall := usage.Take(); total != 0 || byCall != "" {
 		t.Errorf("taken twice: %d (%s), want nothing", total, byCall)

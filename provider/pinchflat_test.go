@@ -154,10 +154,14 @@ func TestPinchflatReservations(t *testing.T) {
 			map[string]int{"A": 98, "B": 96, "C": 97}},
 		{"downloaded twice without NFOs", []pinchflatFile{onJan2(40, "other", ""), onJan2(41, "other", "")},
 			map[string]int{"A": 98, "B": 99, "C": 40}},
+		{"duplicate titles occupy both numbers", []pinchflatFile{onJan2(98, "other", ""), onJan2(99, "other", "")},
+			map[string]int{"A": 96, "B": 97, "C": 98}},
+		{"title duplicates an NFO", []pinchflatFile{onJan2(98, "other", ""), onJan2(99, "", "C")},
+			map[string]int{"A": 96, "B": 97, "C": 99}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for range 2 {
-				day := numberByFiles(Number(uploads, time.UTC, Pinchflat), tc.files)
+				day := numberByFiles(datedUploads(uploads, time.UTC, Pinchflat), tc.files)
 				if len(day) != len(tc.want) {
 					t.Fatalf("got %d uploads, want %d", len(day), len(tc.want))
 				}
@@ -178,7 +182,7 @@ func TestPinchflatFullDayKeepsConfirmedNumbers(t *testing.T) {
 	for i := range 100 {
 		uploads = append(uploads, Upload{VideoID: fmt.Sprint(i), Published: start.Add(time.Duration(i) * time.Minute)})
 	}
-	day := numberByFiles(Number(uploads, time.UTC, Pinchflat), []pinchflatFile{onJan2(0, "", "removed"), onJan2(99, "", "0")})
+	day := numberByFiles(datedUploads(uploads, time.UTC, Pinchflat), []pinchflatFile{onJan2(0, "", "removed"), onJan2(99, "", "0")})
 	if len(day) != 99 {
 		t.Fatalf("got %d results with one of 100 reserved for a removed video", len(day))
 	}
@@ -191,6 +195,56 @@ func TestPinchflatFullDayKeepsConfirmedNumbers(t *testing.T) {
 	}
 	if seen[10299] != "0" {
 		t.Errorf("confirmed upload lost its number: %+v", seen)
+	}
+}
+
+// The oldest channel upload and the last playlist entry would each be
+// outside the first 100 guesses. Their NFO still has priority.
+func TestPinchflatMatchesBeforeApplyingTheDailyLimit(t *testing.T) {
+	start := at("2024-01-02T00:00:00Z")
+	var items []any
+	for i := range 101 {
+		items = append(items, item(fmt.Sprintf("video%06d", i), "Upload", start.Add(time.Duration(i)*time.Minute).Format(time.RFC3339), "public"))
+	}
+	for _, tc := range []struct {
+		id, exact string
+		mode      SeasonMode
+	}{
+		{channelID, "video000000", Pinchflat},
+		{playlistID, "video000100", Pinchflat},
+		{channelID, "video000000", SeasonsByYear},
+		{playlistID, "video000100", SingleSeason},
+	} {
+		t.Run(tc.id+"/"+string(tc.mode), func(t *testing.T) {
+			p, fake := newTestProvider(t)
+			p.mode = tc.mode
+			warns := warnings(p)
+			fake.page = func(token string) map[string]any {
+				switch token {
+				case "":
+					return map[string]any{"items": items[:50], "nextPageToken": "2"}
+				case "2":
+					return map[string]any{"items": items[50:100], "nextPageToken": "3"}
+				default:
+					return map[string]any{"items": items[100:]}
+				}
+			}
+			dir := t.TempDir()
+			p.RememberSeriesFile(tc.id, localFile(t, dir, "s2024e010242 - Upload.mp4", ""))
+			localFile(t, dir, "s2024e010242 - Upload.nfo", nfoEpisode(tc.exact, 10242))
+			got, err := p.EpisodesIn(t.Context(), tc.id, 2024, Pinchflat)
+			if err != nil || len(got) != 100 {
+				t.Fatalf("got %d uploads, err = %v", len(got), err)
+			}
+			for i, episode := range got {
+				if episode.Number != 10200+i || i == 42 && episode.VideoID != tc.exact {
+					t.Errorf("index %d: %+v", i, episode)
+				}
+			}
+			if len(*warns) == 0 || !strings.Contains((*warns)[0], "two-digit") {
+				t.Errorf("warnings = %q, want a daily limit warning", *warns)
+			}
+		})
 	}
 }
 

@@ -34,14 +34,11 @@ const (
 	listingMaxAge = 24 * time.Hour
 	detailTTL     = 24 * time.Hour
 	seriesTTL     = 6 * time.Hour
-	// searchLimit is how many channels a free-text search offers. The search
-	// itself costs 100 quota units whatever the count.
+	// searchLimit is how many channels a free-text search offers.
 	searchLimit = 5
 	// searchTTL is how long a free-text search's answer is kept, an empty one
 	// too. Silo searches again each time it scans a folder it has not
-	// matched, and a busy folder is scanned hundreds of times a day: at 100
-	// units a search, a few such folders would spend the whole day's quota
-	// (10,000 units) on the same question.
+	// matched. One busy folder could exhaust the daily search allowance.
 	searchTTL = time.Hour
 )
 
@@ -663,21 +660,35 @@ func channelBanner(url string) string {
 // failed search is not kept: the next scan asks again.
 func (p *Provider) searchChannels(ctx context.Context, text string) ([]string, error) {
 	key := strings.ToLower(text)
-	now := p.now()
-	p.mu.Lock()
-	entry, ok := p.searches[key]
-	p.mu.Unlock()
-	if ok && !now.After(entry.expires) {
-		return entry.value, nil
+	if ids, ok := p.cachedSearch(key); ok {
+		return ids, nil
 	}
-	ids, err := p.yt.SearchChannels(ctx, text, searchLimit)
+	result, err := p.work.do(ctx, "search:"+key, func(ctx context.Context) (any, error) {
+		// Another lookup can finish between the cache miss and joining.
+		if ids, ok := p.cachedSearch(key); ok {
+			return ids, nil
+		}
+		ids, err := p.yt.SearchChannels(ctx, text, searchLimit)
+		if err != nil {
+			return nil, err
+		}
+		now := p.now()
+		p.mu.Lock()
+		put(p.searches, key, ids, now, now.Add(searchTTL), maxCachedSearches)
+		p.mu.Unlock()
+		return ids, nil
+	})
 	if err != nil {
 		return nil, err
 	}
+	return result.([]string), nil
+}
+
+func (p *Provider) cachedSearch(key string) ([]string, bool) {
 	p.mu.Lock()
-	put(p.searches, key, ids, now, now.Add(searchTTL), maxCachedSearches)
-	p.mu.Unlock()
-	return ids, nil
+	defer p.mu.Unlock()
+	entry, ok := p.searches[key]
+	return entry.value, ok && p.now().Before(entry.expires)
 }
 
 // keepSearch replaces the channels kept for a search, for as long as the
@@ -711,79 +722,105 @@ func (p *Provider) storeSeries(series *Series) {
 // listing is a series' videos as last listed, with what its first page
 // looked like then.
 type listing struct {
+	// Cache the ordinary numbers once for all concurrent season requests.
 	uploads []NumberedUpload
+	// Only a crowded date needs a second slice. The full set lets files
+	// and alternate orders pick different uploads for the 100 slots.
+	unabridged []NumberedUpload
 	// listed is when every page was last fetched.
 	listed time.Time
-	// total and head are the playlist's size and the video IDs of its first
-	// page, in order, at that listing. A new upload is first on an uploads
-	// playlist, and a playlist that gains or loses an entry changes size, so
-	// a first page that still says the same means the listing still holds.
+	// Keep every field used for filtering, dating and matching. An item
+	// can become public without changing its ID or position.
 	total int
-	head  []string
+	head  []youtube.PlaylistItem
+}
+
+func newListing(uploads []Upload, loc *time.Location, mode SeasonMode) listing {
+	all := datedUploads(uploads, loc, mode)
+	l := listing{uploads: numberWithoutFiles(all, mode)}
+	if len(l.uploads) != len(all) {
+		l.unabridged = all
+	}
+	return l
+}
+
+func (l listing) candidates() []NumberedUpload {
+	if l.unabridged != nil {
+		return l.unabridged
+	}
+	return l.uploads
 }
 
 // current reports whether a first page fetched now shows the listing unchanged.
 func (l listing) current(page youtube.PlaylistPage) bool {
-	return page.Total > 0 && page.Total == l.total && slices.Equal(pageHead(page), l.head)
+	return page.Total > 0 && page.Total == l.total && slices.Equal(page.Items, l.head)
 }
 
-func pageHead(page youtube.PlaylistPage) []string {
-	head := make([]string, 0, len(page.Items))
-	for _, item := range page.Items {
-		head = append(head, item.ContentDetails.VideoID)
-	}
-	return head
-}
-
-// Listing returns a series' videos, numbered by Number.
+// Listing returns a series' videos in the configured order.
 //
 // A channel of thousands of videos takes longer to list (one call per 50)
 // than Silo waits for an answer, so the listing runs in the background: when
 // ctx's deadline comes first, Listing returns ErrStillWorking, the listing
 // goes on, and Silo's next call finds it cached.
 func (p *Provider) Listing(ctx context.Context, series *Series) ([]NumberedUpload, error) {
-	p.mu.Lock()
-	entry, ok := p.listings[series.ID]
-	p.mu.Unlock()
-	if ok && !p.now().After(entry.expires) {
-		return entry.value.uploads, nil
-	}
-	if series.PlaylistID == "" {
-		return nil, fmt.Errorf("youtube: %s has no playlist to list", series.ID)
-	}
-	uploads, err := p.work.do(ctx, "listing:"+series.ID, func(ctx context.Context) (any, error) {
-		return p.fetchListing(ctx, series)
-	})
-	if errors.Is(err, ErrStillWorking) {
-		return nil, fmt.Errorf("%w (listing the videos of %s)", ErrStillWorking, series.ID)
-	}
+	l, err := p.loadListing(ctx, series)
 	if err != nil {
 		return nil, err
 	}
-	return uploads.([]NumberedUpload), nil
+	return p.numberedIn(ctx, series.ID, l, p.mode)
+}
+
+func (p *Provider) loadListing(ctx context.Context, series *Series) (listing, error) {
+	p.mu.Lock()
+	entry, ok := p.listings[series.ID]
+	p.mu.Unlock()
+	if ok && p.now().Before(entry.expires) {
+		return entry.value, nil
+	}
+	if series.PlaylistID == "" {
+		return listing{}, fmt.Errorf("youtube: %s has no playlist to list", series.ID)
+	}
+	result, err := p.work.do(ctx, "listing:"+series.ID, func(ctx context.Context) (any, error) {
+		return p.fetchListing(ctx, series)
+	})
+	if errors.Is(err, ErrStillWorking) {
+		return listing{}, fmt.Errorf("%w (listing the videos of %s)", ErrStillWorking, series.ID)
+	}
+	if err != nil {
+		return listing{}, err
+	}
+	return result.(listing), nil
 }
 
 // fetchListing brings a series' listing up to date and caches it: with one
 // call when the playlist's first page shows nothing has changed since it was
 // listed, and otherwise by listing it whole, a call per 50 videos.
-func (p *Provider) fetchListing(ctx context.Context, series *Series) ([]NumberedUpload, error) {
+func (p *Provider) fetchListing(ctx context.Context, series *Series) (listing, error) {
+	channel := series.Kind == youtube.RefChannel || channelForUploads(series.ID) != ""
 	first, err := p.yt.PlaylistPage(ctx, series.PlaylistID, "")
 	if err != nil {
 		var apiErr *youtube.APIError
 		// A channel with no public uploads has no uploads playlist.
-		if !errors.As(err, &apiErr) || apiErr.Status != 404 {
-			return nil, err
+		if !channel || !errors.As(err, &apiErr) || apiErr.Status != 404 ||
+			(apiErr.Reason != "" && apiErr.Reason != "playlistNotFound") {
+			return listing{}, err
 		}
 		first = youtube.PlaylistPage{}
 	}
 	now := p.now()
 	p.mu.Lock()
 	known, ok := p.listings[series.ID]
+	// An uploads playlist that previously contained videos is not known
+	// to be empty. Require a successful response before clearing it.
+	if err != nil && len(known.value.uploads) != 0 {
+		p.mu.Unlock()
+		return listing{}, err
+	}
 	if ok && known.value.current(first) && now.Sub(known.value.listed) < listingMaxAge {
 		known.expires = now.Add(listingTTL)
 		p.listings[series.ID] = known
 		p.mu.Unlock()
-		return known.value.uploads, nil
+		return known.value, nil
 	}
 	p.mu.Unlock()
 
@@ -792,7 +829,7 @@ func (p *Provider) fetchListing(ctx context.Context, series *Series) ([]Numbered
 	for page := 1; next != "" && page < p.maxPages; page++ {
 		more, err := p.yt.PlaylistPage(ctx, series.PlaylistID, next)
 		if err != nil {
-			return nil, err
+			return listing{}, err
 		}
 		items = append(items, more.Items...)
 		next = more.Next
@@ -805,7 +842,7 @@ func (p *Provider) fetchListing(ctx context.Context, series *Series) ([]Numbered
 	}
 	// Silo also offers a channel's uploads playlist as an alternative match
 	// for the channel. Both must use the same Pinchflat channel numbers.
-	playlist := series.Kind == youtube.RefPlaylist && channelForUploads(series.ID) == ""
+	playlist := series.Kind == youtube.RefPlaylist && !channel
 	uploads := make([]Upload, 0, len(items))
 	for i, item := range items {
 		if !listable(item) {
@@ -821,12 +858,27 @@ func (p *Provider) fetchListing(ctx context.Context, series *Series) ([]Numbered
 		}
 		uploads = append(uploads, upload)
 	}
-	numbered := Number(uploads, p.loc, p.mode)
+	l := newListing(uploads, p.loc, p.mode)
+	l.total, l.head = first.Total, slices.Clone(first.Items)
 	p.mu.Lock()
 	now = p.now()
-	put(p.listings, series.ID, listing{uploads: numbered, listed: now, total: first.Total, head: pageHead(first)}, now, now.Add(listingTTL), maxCachedListings)
+	if ok {
+		// Old video details would otherwise overwrite a newly fetched title.
+		previous := make(map[string]youtube.PlaylistItem, len(known.value.head))
+		for _, item := range known.value.head {
+			previous[item.ContentDetails.VideoID] = item
+		}
+		for _, item := range first.Items {
+			id := item.ContentDetails.VideoID
+			if old, found := previous[id]; found && old != item {
+				delete(p.videos, id)
+			}
+		}
+	}
+	l.listed = now
+	put(p.listings, series.ID, l, now, now.Add(listingTTL), maxCachedListings)
 	p.mu.Unlock()
-	return numbered, nil
+	return l, nil
 }
 
 // listable drops entries for videos that are private or deleted: they keep a
@@ -844,8 +896,8 @@ type SeriesDetail struct {
 	*Series
 	// Years are the years with uploads, oldest first.
 	Years []int
-	// Seasons is how many seasons the series has: len(Years), or 1 in
-	// SingleSeason mode.
+	// Seasons counts the resolved season numbers. A Pinchflat file can
+	// belong to a different year from its publication date.
 	Seasons      int
 	FirstAirDate string
 	LastAirDate  string
@@ -863,18 +915,19 @@ func (p *Provider) SeriesDetail(ctx context.Context, id string) (*SeriesDetail, 
 	if err != nil || series == nil {
 		return nil, err
 	}
-	listing, err := p.Listing(ctx, series)
+	l, err := p.loadListing(ctx, series)
 	if err != nil {
 		return nil, err
 	}
-	detail := &SeriesDetail{Series: series, Years: years(listing, p.loc)}
-	if len(listing) > 0 {
-		detail.FirstAirDate = listing[0].AirDate
-		detail.LastAirDate = listing[len(listing)-1].AirDate
-		detail.Seasons = len(detail.Years)
-		if p.mode == SingleSeason {
-			detail.Seasons = 1
-		}
+	numbered, err := p.numberedIn(ctx, series.ID, l, p.mode)
+	if err != nil {
+		return nil, err
+	}
+	all := l.candidates()
+	detail := &SeriesDetail{Series: series, Years: years(all, p.loc), Seasons: len(seasonsOf(numbered))}
+	if len(all) > 0 {
+		detail.FirstAirDate = all[0].AirDate
+		detail.LastAirDate = all[len(all)-1].AirDate
 	}
 	backdrop, err := p.Backdrop(ctx, series)
 	if err != nil {
@@ -906,7 +959,8 @@ func (p *Provider) Backdrop(ctx context.Context, series *Series) (string, error)
 	case BannerBackdrop:
 		return series.BannerURL, nil
 	case VideoBackdrop:
-		listing, err := p.Listing(ctx, series)
+		l, err := p.loadListing(ctx, series)
+		listing := l.candidates()
 		if err != nil || len(listing) == 0 {
 			return "", err
 		}
@@ -945,31 +999,41 @@ func (p *Provider) SeasonsIn(ctx context.Context, id string, mode SeasonMode) ([
 	if err != nil || series == nil {
 		return nil, err
 	}
-	listing, err := p.Listing(ctx, series)
+	l, err := p.loadListing(ctx, series)
 	if err != nil {
 		return nil, err
 	}
-	numbered := p.numberedIn(listing, mode)
-	if mode == Pinchflat {
-		// A file can be numbered in a year the listing has nothing in. The
-		// listing alone still names nearly every season, and EpisodesIn says
-		// when the files could not be read.
-		if matched, err := p.matchPinchflat(ctx, series.ID, numbered); err == nil {
-			numbered = matched
-		}
+	numbered, err := p.numberedIn(ctx, series.ID, l, mode)
+	if err != nil {
+		return nil, err
 	}
+	return seasonsOf(numbered), nil
+}
+
+func seasonsOf(numbered []NumberedUpload) []Season {
 	var seasons []Season
 	for _, upload := range numbered {
 		if len(seasons) == 0 || seasons[len(seasons)-1].Number != upload.Season {
 			seasons = append(seasons, Season{Number: upload.Season, AirDate: upload.AirDate})
 		}
-		seasons[len(seasons)-1].Count++
+		season := &seasons[len(seasons)-1]
+		season.AirDate = min(season.AirDate, upload.AirDate)
+		season.Count++
 	}
-	return seasons, nil
+	return seasons
 }
 
 // SeasonMode is the configured order, the one Silo gets when it names none.
 func (p *Provider) SeasonMode() SeasonMode { return p.mode }
+
+// UploadDate uses the same local day for a single episode as for its season.
+func (p *Provider) UploadDate(publishedAt string) string {
+	t := youtube.ParseTime(publishedAt)
+	if t.IsZero() {
+		return ""
+	}
+	return t.In(p.loc).Format(time.DateOnly)
+}
 
 // SeasonModes lists the configured order first.
 func (p *Provider) SeasonModes() []SeasonMode {
@@ -982,18 +1046,29 @@ func (p *Provider) SeasonModes() []SeasonMode {
 	return modes
 }
 
-// numberedIn is a listing numbered in mode. The listing is kept numbered in
-// the configured mode; another is numbered from the same uploads, so a video
-// has the same place in both.
-func (p *Provider) numberedIn(listing []NumberedUpload, mode SeasonMode) []NumberedUpload {
-	if mode == p.mode {
-		return listing
+// numberedIn resolves each order from the same full set of dated uploads.
+func (p *Provider) numberedIn(ctx context.Context, id string, l listing, mode SeasonMode) ([]NumberedUpload, error) {
+	if mode != p.mode {
+		all := l.candidates()
+		uploads := make([]Upload, len(all))
+		for i, upload := range all {
+			uploads[i] = upload.Upload
+		}
+		l = newListing(uploads, p.loc, mode)
 	}
-	uploads := make([]Upload, len(listing))
-	for i, upload := range listing {
-		uploads[i] = upload.Upload
+	numbered := l.uploads
+	if mode == Pinchflat {
+		var err error
+		numbered, err = p.matchPinchflat(ctx, id, l)
+		if err != nil {
+			return nil, err
+		}
 	}
-	return Number(uploads, p.loc, mode)
+	if omitted := len(l.candidates()) - len(numbered); omitted > 0 {
+		p.warn("youtube: some uploads have no episode because all two-digit numbers for their date are taken",
+			"series", id, "order", string(mode), "omitted", omitted)
+	}
+	return numbered, nil
 }
 
 // Episode is one video as a Silo episode.
@@ -1042,26 +1117,23 @@ func (p *Provider) EpisodesIn(ctx context.Context, id string, season int, mode S
 	if err != nil || series == nil {
 		return nil, err
 	}
-	listing, err := p.Listing(ctx, series)
+	l, err := p.loadListing(ctx, series)
 	if err != nil {
 		return nil, err
 	}
-	numbered := p.numberedIn(listing, mode)
-	if mode == Pinchflat {
-		numbered, err = p.matchPinchflat(ctx, series.ID, numbered)
-	} else if p.mode == Pinchflat {
-		// An alternate order still needs the actual Pinchflat numbers for
-		// watch history.
-		listing, err = p.matchPinchflat(ctx, series.ID, listing)
-	}
+	numbered, err := p.numberedIn(ctx, series.ID, l, mode)
 	if err != nil {
 		return nil, err
 	}
 	selected := seasonUploads(numbered, season)
 	var defaults map[string]EpisodeNumber
 	if mode != p.mode {
-		defaults = make(map[string]EpisodeNumber, len(listing))
-		for _, upload := range listing {
+		original, err := p.numberedIn(ctx, series.ID, l, p.mode)
+		if err != nil {
+			return nil, err
+		}
+		defaults = make(map[string]EpisodeNumber, len(original))
+		for _, upload := range original {
 			defaults[upload.VideoID] = EpisodeNumber{Season: upload.Season, Number: upload.Episode}
 		}
 	}
