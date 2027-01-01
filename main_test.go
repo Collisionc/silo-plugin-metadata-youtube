@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -46,7 +47,9 @@ func TestManifest(t *testing.T) {
 		}
 	}
 	var schema struct {
-		Properties map[string]any `json:"properties"`
+		Properties map[string]struct {
+			Enum []string `json:"enum"`
+		} `json:"properties"`
 	}
 	if err := json.Unmarshal([]byte(m.GetGlobalConfigSchema()[0].GetJsonSchema()), &schema); err != nil {
 		t.Fatalf("config schema: %v", err)
@@ -57,6 +60,16 @@ func TestManifest(t *testing.T) {
 	inForm := map[string]bool{}
 	for _, field := range m.GetGlobalConfigSchema()[0].GetAdminForm().GetFields() {
 		inForm[field.GetKey()] = true
+		if field.GetKey() == "seasons" {
+			var choices []string
+			for _, option := range field.GetOptions() {
+				choices = append(choices, option.GetValue())
+			}
+			if field.GetDefaultValue().GetStringValue() != "year" || !slices.Contains(choices, "pinchflat") ||
+				!slices.Equal(choices, schema.Properties["seasons"].Enum) {
+				t.Errorf("season choices = %v, schema = %v, default = %v", choices, schema.Properties["seasons"].Enum, field.GetDefaultValue())
+			}
+		}
 	}
 	for property := range schema.Properties {
 		if !inForm[property] {
@@ -100,6 +113,7 @@ func fakeAPI(t *testing.T) {
 	previous := youtubeBaseURL
 	youtubeBaseURL = server.URL
 	t.Cleanup(func() { youtubeBaseURL = previous })
+	connectHost(t)
 }
 
 func configured(t *testing.T) *metadataServer {
@@ -375,10 +389,7 @@ func TestIMDbIDSiloSendsWithASearch(t *testing.T) {
 	}
 }
 
-// "Episode descriptions" reaches the episodes Silo is sent, and what is not a
-// length keeps the whole description.
-// Silo can ask for either order per series; the Seasons setting is the
-// default, and an episode asked for in the other carries its default place.
+// An episode requested in a different order carries its default place.
 func TestEpisodeOrders(t *testing.T) {
 	fakeAPI(t)
 	ctx := context.Background()
@@ -389,8 +400,9 @@ func TestEpisodeOrders(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := orders.GetOrders()
-	if len(got) != 2 || got[0].GetId() != "year" || !got[0].GetIsDefault() || got[1].GetId() != "single" || got[1].GetIsDefault() ||
-		got[0].GetEpisodeCount() != 1 || got[1].GetSeasonCount() != 1 {
+	if len(got) != 3 || got[0].GetId() != "year" || !got[0].GetIsDefault() || got[1].GetId() != "single" || got[1].GetIsDefault() ||
+		got[2].GetId() != "pinchflat" || got[2].GetIsDefault() || got[2].GetName() == "" ||
+		got[0].GetEpisodeCount() != 1 || got[1].GetSeasonCount() != 1 || got[2].GetEpisodeCount() != 1 {
 		t.Fatalf("orders = %+v", got)
 	}
 
@@ -419,8 +431,41 @@ func TestEpisodeOrders(t *testing.T) {
 
 	single := configuredWith(t, map[string]any{"api_key": "k", "seasons": "single"})
 	orders, err = (&episodeOrders{runtime: single.runtime}).ListEpisodeOrders(ctx, &pluginv1.ListEpisodeOrdersRequest{ProviderIds: ids})
-	if err != nil || len(orders.GetOrders()) != 2 || orders.GetOrders()[0].GetId() != "single" || !orders.GetOrders()[0].GetIsDefault() {
+	if err != nil || len(orders.GetOrders()) != 3 || orders.GetOrders()[0].GetId() != "single" || !orders.GetOrders()[0].GetIsDefault() {
 		t.Errorf("orders with Seasons = single: %+v, %v", orders.GetOrders(), err)
+	}
+}
+
+func TestPinchflatEpisodeOrder(t *testing.T) {
+	fakeAPI(t)
+	ctx := context.Background()
+	const channel = "UCA94TZluH5eQtkQpaCZQfRw"
+	for _, tc := range []struct {
+		configured, requested string
+		number, defaultNumber int32
+	}{
+		{"pinchflat", "", 10299, 0},
+		{"year", "pinchflat", 10299, 10201},
+		{"pinchflat", "year", 10201, 10299},
+	} {
+		s := configuredWith(t, map[string]any{"api_key": "k", "seasons": tc.configured})
+		orders, err := (&episodeOrders{runtime: s.runtime}).ListEpisodeOrders(ctx, &pluginv1.ListEpisodeOrdersRequest{SeriesProviderId: channel})
+		if err != nil || len(orders.GetOrders()) != 3 || orders.GetOrders()[0].GetId() != tc.configured || !orders.GetOrders()[0].GetIsDefault() {
+			t.Fatalf("configured %q, orders = %+v, err = %v", tc.configured, orders, err)
+		}
+		seasons, err := s.GetSeasons(ctx, &pluginv1.GetSeasonsRequest{SeriesProviderId: channel, Ordering: tc.requested})
+		if err != nil || len(seasons.GetSeasons()) != 1 || seasons.GetSeasons()[0].GetSeasonNumber() != 2024 {
+			t.Fatalf("requested %q, seasons = %+v, err = %v", tc.requested, seasons, err)
+		}
+		episodes, err := s.GetEpisodes(ctx, &pluginv1.GetEpisodesRequest{SeriesProviderId: channel, SeasonNumber: 2024, Ordering: tc.requested})
+		if err != nil || len(episodes.GetEpisodes()) != 1 {
+			t.Fatalf("requested %q, episodes = %+v, err = %v", tc.requested, episodes, err)
+		}
+		ep := episodes.GetEpisodes()[0]
+		if ep.GetEpisodeNumber() != tc.number || ep.GetDefaultEpisodeNumber() != tc.defaultNumber ||
+			ep.GetAirDate() != "2024-01-02" || ep.GetProviderId() != "0bNNs5GTru0" {
+			t.Errorf("configured %q, requested %q, episode = %+v", tc.configured, tc.requested, ep)
+		}
 	}
 }
 

@@ -10,7 +10,7 @@
     "display_name": "YouTube Metadata",
     "summary": "Show downloaded YouTube channels and playlists as TV series: one season per year, one episode per video. Single videos can be movies.",
     "description_markdown": "Maps a YouTube channel (or playlist) to a series, each year with uploads to a season, and each video to an episode dated by its upload, so channels downloaded by TubeSync, yt-dlp or similar tools behave like TV shows in Silo. Titles, descriptions, durations and thumbnails come from the YouTube Data API. Episodes are numbered MMDDxx within the year, as ZeroQI's Absolute Series Scanner numbers YouTube channels for Plex. A single video kept in a movie library is a movie, found by the video ID in its file name. The provider is installed disabled so it only runs in the libraries where you enable it.",
-    "setup_markdown": "1. Create a YouTube Data API v3 key in the Google Cloud console and enter it under **YouTube** below.\n2. Name each channel's folder after the channel, or put its ID in the name: `Channel Name [youtube-UCxxxxxxxxxxxxxxxxxxxxxx]`. A playlist folder takes `[youtube-PLxxxx]`.\n3. Name each file with its upload date, as TubeSync's `{yyyy_mm_dd} - {title_full} [{key}].{ext}` does: Silo links a dated file to the episode uploaded that day.\n4. Keep the channels in a TV library of their own and enable **YouTube** there as the only series metadata provider, with TVDB and TMDB off: Silo prefers any candidate with a TVDB, TMDB or IMDb ID, so a TV show with a channel's name would win.\n5. For single videos, make a movie library with **YouTube** as its only movie metadata provider, and name each file with the video's ID and upload year: `Title [xxxxxxxxxxx] (2024).mkv`.",
+    "setup_markdown": "1. Create a YouTube Data API v3 key in the Google Cloud console and enter it under **YouTube** below.\n2. Name each channel's folder after the channel, or put its ID in the name: `Channel Name [youtube-UCxxxxxxxxxxxxxxxxxxxxxx]`. A playlist folder takes `[youtube-PLxxxx]`.\n3. Name files with their upload date, e.g. `2024-01-02 - Title [xxxxxxxxxxx].mkv`. For Pinchflat Media Center names like `s2016e031399 - Title.mp4`, select **Pinchflat** under **Seasons**. Use a Silo build with [six-digit episode support](https://github.com/Silo-Server/silo-server/pull/7589), which 0.24.3 and earlier don't have, and run a complete metadata refresh.\n4. Keep the channels in a TV library of their own and enable **YouTube** there as the only series metadata provider, with TVDB and TMDB off: Silo prefers any candidate with a TVDB, TMDB or IMDb ID, so a TV show with a channel's name would win.\n5. For single videos, make a movie library with **YouTube** as its only movie metadata provider, and name each file with the video's ID and upload year: `Title [xxxxxxxxxxx] (2024).mkv`.",
     "homepage_url": "https://github.com/collisionc/silo-plugin-metadata-youtube",
     "source_url": "https://github.com/collisionc/silo-plugin-metadata-youtube",
     "support_url": "https://github.com/collisionc/silo-plugin-metadata-youtube/issues",
@@ -57,7 +57,7 @@
       "title": "YouTube",
       "description": "YouTube Data API access",
       "required": false,
-      "json_schema": "{\"type\":\"object\",\"properties\":{\"api_key\":{\"type\":\"string\"},\"timezone\":{\"type\":\"string\"},\"seasons\":{\"type\":\"string\",\"enum\":[\"year\",\"single\"]},\"backdrop\":{\"type\":\"string\",\"enum\":[\"none\",\"banner\",\"video\"]},\"episode_overview\":{\"type\":\"string\",\"enum\":[\"full\",\"2000\",\"1000\",\"500\",\"250\"]},\"content_rating\":{\"type\":\"string\",\"enum\":[\"none\",\"TV-G\",\"TV-PG\",\"TV-14\",\"TV-MA\"]}},\"additionalProperties\":false}",
+      "json_schema": "{\"type\":\"object\",\"properties\":{\"api_key\":{\"type\":\"string\"},\"timezone\":{\"type\":\"string\"},\"seasons\":{\"type\":\"string\",\"enum\":[\"year\",\"single\",\"pinchflat\"]},\"backdrop\":{\"type\":\"string\",\"enum\":[\"none\",\"banner\",\"video\"]},\"episode_overview\":{\"type\":\"string\",\"enum\":[\"full\",\"2000\",\"1000\",\"500\",\"250\"]},\"content_rating\":{\"type\":\"string\",\"enum\":[\"none\",\"TV-G\",\"TV-PG\",\"TV-14\",\"TV-MA\"]}},\"additionalProperties\":false}",
       "admin_form": {
         "fields": [
           {
@@ -77,7 +77,7 @@
           {
             "key": "seasons",
             "label": "Seasons",
-            "description": "How a channel's videos are grouped. One season per year numbers episodes MMDDxx (S2024E10201); one season lists every video in season 1, numbered YYYYMMDDxx (S1E2024010201). Changing it renumbers every episode, so pick it before a channel has watch history.",
+            "description": "One season per year uses MMDDxx (S2024E10201). One season uses YYYYMMDDxx (S1E2024010201). Pinchflat matches Media Center names like s2016e031399 using adjacent NFO files, then unique same-day titles, then YouTube's listing. It requires six-digit episode support, which Silo 0.24.3 and earlier don't have, and a complete metadata refresh. Changing this setting renumbers episodes for all series and can affect watch history.",
             "control": "ADMIN_FORM_CONTROL_SELECT",
             "default_value": "year",
             "options": [
@@ -88,6 +88,10 @@
               {
                 "value": "single",
                 "label": "One season"
+              },
+              {
+                "value": "pinchflat",
+                "label": "Pinchflat"
               }
             ]
           },

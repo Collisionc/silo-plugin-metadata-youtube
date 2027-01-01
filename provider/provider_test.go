@@ -667,6 +667,58 @@ func TestSingleSeasonMode(t *testing.T) {
 	}
 }
 
+// The two January 2nd uploads straddle a page boundary. The playlist lists
+// the later upload first. Changing the requested order must preserve that
+// position even when the cached listing is chronological.
+func TestPinchflatChannelAndPlaylistOrders(t *testing.T) {
+	p, fake := newTestProvider(t)
+	ctx := context.Background()
+	for _, tc := range []struct {
+		id                    string
+		first, second         string
+		number, defaultNumber int
+	}{
+		{channelID, "0bNNs5GTru0", "lateday0102", 10298, 10201},
+		{uploadsID, "0bNNs5GTru0", "lateday0102", 10298, 10201},
+		{playlistID, "lateday0102", "0bNNs5GTru0", 10200, 10202},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			before := fake.count("playlistItems")
+			episodes, err := p.EpisodesIn(ctx, tc.id, 2024, Pinchflat)
+			if err != nil || len(episodes) != 2 {
+				t.Fatalf("episodes = %+v, err = %v", episodes, err)
+			}
+			first, second := episodes[0], episodes[1]
+			if first.VideoID != tc.first || first.Number != tc.number || first.Default == nil ||
+				first.Default.Number != tc.defaultNumber || second.VideoID != tc.second || second.Number != tc.number+1 {
+				t.Errorf("Pinchflat episodes = %+v", episodes)
+			}
+			normal, err := p.Episodes(ctx, tc.id, 2024)
+			if err != nil || len(normal) != 2 || normal[0].VideoID != "0bNNs5GTru0" || normal[0].Number != 10201 || normal[0].Default != nil {
+				t.Errorf("configured order after Pinchflat = %+v, err = %v", normal, err)
+			}
+			if calls := fake.count("playlistItems") - before; calls != 2 {
+				t.Errorf("playlistItems calls = %d, want one two-page listing", calls)
+			}
+		})
+	}
+}
+
+func TestPinchflatPlaylistBackdropUsesNewestUpload(t *testing.T) {
+	p, _ := newTestProvider(t)
+	p.mode, p.backdrop = Pinchflat, VideoBackdrop
+	series := &Series{ID: playlistID}
+	numbered := Number([]Upload{
+		{VideoID: "latenight01", Published: at("2024-01-02T22:00:00Z"), PlaylistPosition: 1},
+		{VideoID: "morning0123", Published: at("2024-01-02T08:00:00Z"), PlaylistPosition: 2},
+	}, time.UTC, Pinchflat)
+	p.listings[playlistID] = cached[listing]{value: listing{uploads: numbered}, expires: p.now().Add(time.Hour)}
+	got, err := p.Backdrop(context.Background(), series)
+	if err != nil || got != "https://i.ytimg.com/vi/latenight01/maxresdefault.jpg" {
+		t.Errorf("backdrop = %q, err = %v", got, err)
+	}
+}
+
 func TestBackdropChoices(t *testing.T) {
 	cases := map[Backdrop]string{
 		NoBackdrop:     "",

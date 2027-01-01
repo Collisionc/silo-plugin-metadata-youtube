@@ -28,10 +28,10 @@ mock-up: the channel, its videos and the artwork are made up
 
 ## How files are matched
 
-The numbering and folder tags follow ZeroQI's
+The default numbering and folder tags follow ZeroQI's
 [Absolute Series Scanner](https://github.com/ZeroQI/Absolute-Series-Scanner)
-and [YouTube-Agent](https://github.com/ZeroQI/YouTube-Agent.bundle) for Plex,
-so a library laid out for them works here too.
+and [YouTube-Agent](https://github.com/ZeroQI/YouTube-Agent.bundle) for Plex.
+For files like `s2016e031399 - Title.mp4`, see [Pinchflat](#pinchflat).
 
 **The series.** Silo searches the provider with the series title it reads from
 the folder name. The plugin looks for, in order:
@@ -79,8 +79,9 @@ up (1 quota unit) and offers its channel.
 Unlike Absolute Series Scanner, Silo does not read a `youtube.id` file: it
 passes plugins the folder name only.
 
-**The episodes.** Each year with uploads is a season. A video's episode number
-is `MMDDxx`: month, day, and its place among that day's uploads, from `01`.
+**The episodes.** By default, each year with uploads is a season. A video's
+episode number is `MMDDxx`, its month, day and place among that day's uploads
+starting at `01`.
 January 2nd's first upload is `S2024E10201`, its second `S2024E10202`. New
 uploads never renumber older episodes. A video that is deleted or made
 private does, a little: the later uploads of its own day each move up one
@@ -93,14 +94,12 @@ year leads the number instead: `S1E2024010201`. Changing the setting
 renumbers every episode, so choose it before a channel has watch history,
 then refresh the channels' metadata.
 
-**Seasons** is every channel's default. One channel can have the other
-order: the plugin offers Silo both, **One season per year** and **One
-season**, as the series' episode orders, so an administrator can switch one
-series without renumbering the rest. An episode in the other order still
-tells Silo its number in the default one. Switching a series renumbers its
-episodes as the setting does, so do it before the channel has watch history.
+**Seasons** applies to all channels and playlists served by this plugin.
+The plugin also exposes all three orders to Silo through its episode order
+API. When Silo requests another order, each episode carries its default
+season and episode number too.
 
-Silo links a file to an episode by the **date in its name**, so name files with
+Silo can link a file to an episode by the **date in its name**. Name files with
 their upload date, for example TubeSync's
 `{yyyy_mm_dd} - {title_full} [{key}].{ext}` or yt-dlp's
 `%(upload_date>%Y-%m-%d)s - %(title)s [%(id)s].%(ext)s`:
@@ -144,6 +143,79 @@ engineerguyvideo [youtube-UC2bkHVIDjXS7sgrgjFtzOXQ]/2011-03-17 - LCD Monitor Tea
 Dates are compared in UTC, as yt-dlp and TubeSync write them. If your
 downloader dates files in local time, set **Upload date time zone** to match;
 otherwise a video uploaded near midnight links to no episode.
+
+## Pinchflat
+
+For [Pinchflat's Media Center preset](https://github.com/kieraneglin/pinchflat)
+with `{{ season_by_year__episode_by_date_and_index }}`, keep the existing
+files and season folders.
+
+1. Use a Silo build that includes [support for six-digit episode numbers](https://github.com/Silo-Server/silo-server/pull/7589).
+   Silo 0.24.3 and earlier don't have it. They ignore the whole episode
+   number, even with a leading zero.
+2. In **Admin > Plugins > YouTube Metadata**, set **Seasons** to **Pinchflat**
+   and save. This changes numbering across the plugin and can affect watch
+   history. Leave **Upload date time zone** at UTC for the standard preset.
+3. Leave **Download NFO data** on in Pinchflat for the most reliable matches.
+   The plugin reads the episode `.nfo` beside each video directly. You can
+   leave Silo's **NFO Files** provider off.
+4. Run a **complete metadata refresh** of the YouTube library. A scan or
+   quick refresh can leave existing files unlinked. Check that a file opens
+   under its YouTube title. A title like `Episode 22399` can be a placeholder
+   Silo created when no provider episode matched.
+
+The year is the season. The six digits after `e` give the month, day and a
+two-digit index. Pinchflat [assigns the index when it discovers each video](https://github.com/kieraneglin/pinchflat/blob/67d8bd5598f4461c5435bcc66fc8d02b00c607cb/lib/pinchflat/media/media_item.ex#L167-L185).
+An earlier upload can have a higher index if Pinchflat saw it first.
+
+```
+Channel Name/
+  Season 2007/s2007e022399 - Only upload that day.mp4
+  Season 2016/s2016e031398 - Reddit AMA.mp4
+  Season 2016/s2016e031398 - Reddit AMA.nfo
+  Season 2016/s2016e031399 - Croque Madame.mp4
+  Season 2016/s2016e031399 - Croque Madame.nfo
+```
+
+The plugin numbers the videos in the following order.
+
+1. **YouTube ID.** A matching [Pinchflat NFO](https://github.com/kieraneglin/pinchflat/blob/67d8bd5598f4461c5435bcc66fc8d02b00c607cb/lib/pinchflat/metadata/nfo_builder.ex#L49-L60)
+   reserves the file's number for its video, even if the title changed, the
+   video disappeared from YouTube, or YouTube gives it another date, as it
+   can for a premiere or a stream. If a video was downloaded twice, one of
+   its files gets it.
+2. **Filename title.** If there's no usable ID, a title that uniquely
+   identifies one upload that day gets the file's number. The comparison
+   ignores case, punctuation and spaces.
+3. **YouTube listing.** Remaining channel uploads take unused numbers from
+   `99` down, newest first. A channel's uploads playlist works the same way.
+   Other playlists take unused numbers from `00` up in playlist order.
+   The two-digit index allows up to 100 numbers per day.
+
+Silo sends the path of one file with a series refresh. From it the plugin
+finds the series folder, and reads the videos and NFOs in that folder and in
+its `Season YYYY` folders. It keeps the folder's path in Silo's plugin state,
+because a refresh of a single season or episode sends no path. Until Silo has
+sent a path for a series, only the listing is available. If a channel is in
+two libraries that number a day differently, the folder Silo named first
+decides.
+
+If the folder can't be read, for example while a disk isn't mounted, the
+episode lookup fails with `the series' files could not be read`. Silo keeps
+the episodes it has and tries again later. After you rename a series folder,
+refresh the series so the plugin learns the new path.
+
+Check same-day uploads with identical titles or missing NFOs, since YouTube's
+order can differ from Pinchflat's. After adding or correcting NFOs, refresh
+the series again.
+
+For date and title matching, including on older Silo builds, use the default
+**One season per year** setting and this Pinchflat output template. Existing
+files need matching names too.
+
+```
+/shows/{{ source_custom_name }}/Season {{ upload_year }}/{{ upload_yyyy_mm_dd }} - {{ title }} [{{ id }}].{{ ext }}
+```
 
 ## Episode descriptions
 
@@ -313,7 +385,8 @@ the IMDb ID it has; a wrong one is changed in Silo.
    `gh attestation verify plugin-linux-amd64 --repo Collisionc/silo-plugin-metadata-youtube`.
    To build it yourself, see [Building from source](#building-from-source).
 3. Under the plugin's settings, enter the API key. **Seasons** chooses a
-   season per year or one season; **Backdrop** chooses the series background
+   season per year, one season or [Pinchflat](#pinchflat).
+   **Backdrop** chooses the series background
    art: none (the default, as banners and thumbnails carry lettering that
    makes the description hard to read), the channel banner, or the newest
    video's thumbnail. **Episode descriptions** shortens what each episode
@@ -408,6 +481,12 @@ other form is shown at debug level only, which Silo's log does not keep.
   dates, which links the files; a later refresh has the rest.
 - `youtube: a listing was cut short`, a warning: a playlist has more than
   25,000 videos. Those past the limit have no episode.
+- `youtube: NFO files could not be read`, a warning: how many of a
+  [Pinchflat](#pinchflat) folder's NFOs, and the first error. Their videos are
+  matched by title instead.
+- `youtube: a series' folder could not be stored`, a warning: Silo's plugin
+  state did not take the path of a Pinchflat series. The plugin tries again
+  with the next lookup.
 
 ## Building from source
 

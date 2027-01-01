@@ -113,6 +113,7 @@ func (s *runtimeServer) configure(_ context.Context, entries []*pluginv1.ConfigE
 		provider.WithOtherRating(config.contentRating),
 		provider.WithWarnings(func(msg string, keyvals ...any) { logger.Warn(msg, keyvals...) }),
 		provider.WithThumbnailCheck(youtube.HeadImageCheck(&http.Client{Timeout: thumbnailCheckTimeout})),
+		provider.WithFolderStore(folderStore{}),
 	}
 	p := provider.New(youtube.NewClient(youtubeBaseURL, config.apiKey, nil).CountInto(quota), loc, options...)
 	s.mu.Lock()
@@ -230,9 +231,10 @@ func (s *metadataServer) Search(ctx context.Context, req *pluginv1.SearchMetadat
 
 func (s *metadataServer) GetMetadata(ctx context.Context, req *pluginv1.GetMetadataRequest) (response *pluginv1.GetMetadataResponse, err error) {
 	itemType := req.GetItemType()
+	p, configErr := s.runtime.current()
 	id := providerID(req.GetProviderIds(), req.GetProviderId())
 	if itemType == "episode" || itemType == "movie" {
-		id = videoID(req.GetProviderIds(), req.GetProviderId(), req.GetFilePath())
+		id = videoID(p, req)
 	}
 	defer func() {
 		answers := 0
@@ -257,12 +259,14 @@ func (s *metadataServer) GetMetadata(ctx context.Context, req *pluginv1.GetMetad
 	if id == "" {
 		return &pluginv1.GetMetadataResponse{}, nil
 	}
-	p, err := s.runtime.current()
-	if err != nil {
-		return nil, err
+	if configErr != nil {
+		return nil, configErr
 	}
 	switch req.GetItemType() {
 	case "series":
+		// Before the lookup, which can run out of time on a large channel's
+		// first listing: Silo asks for the episodes all the same.
+		p.RememberSeriesFile(id, req.GetFilePath())
 		detail, err := p.SeriesDetail(ctx, id)
 		if err != nil || detail == nil {
 			return &pluginv1.GetMetadataResponse{}, err
@@ -338,20 +342,23 @@ func movieItem(movie *provider.Movie, backdrop string) (*pluginv1.MetadataItem, 
 // videoID picks the video an episode or movie lookup is about. Silo keeps a
 // provider's ID for a series or a movie but not for an episode, so an
 // episode's lookup can arrive with the series' ID or with none; the file
-// names its own video ("... [0bNNs5GTru0].mkv"). An ID that is not a video's
+// or its Pinchflat NFO names the video. An ID that is not a video's
 // is never sent to YouTube as one: that would spend a quota unit to find
 // nothing. A lookup that names no video is logged by its caller (lookupLog),
 // with what it carried.
-func videoID(ids *structpb.Struct, fallback, filePath string) string {
-	for _, candidate := range []string{ownID(ids), strings.TrimSpace(fallback)} {
+func videoID(p *provider.Provider, req *pluginv1.GetMetadataRequest) string {
+	for _, candidate := range []string{ownID(req.GetProviderIds()), strings.TrimSpace(req.GetProviderId())} {
 		if youtube.IsVideoID(candidate) {
 			return candidate
 		}
 	}
-	if id, ok := youtube.VideoIDFromPath(filePath); ok {
-		return id
+	if req.GetItemType() == "episode" && p != nil {
+		if id := p.PinchflatVideoID(req.GetFilePath()); id != "" {
+			return id
+		}
 	}
-	return ""
+	id, _ := youtube.VideoIDFromPath(req.GetFilePath())
+	return id
 }
 
 // ownID is this provider's ID among a lookup's provider IDs.
@@ -632,20 +639,17 @@ func (s *metadataServer) GetImages(ctx context.Context, req *pluginv1.GetImagesR
 // one (the Seasons setting). An order this plugin does not serve is
 // NOT_FOUND, so Silo goes back to the default.
 func orderMode(p *provider.Provider, ordering string) (provider.SeasonMode, error) {
-	switch provider.SeasonMode(strings.TrimSpace(ordering)) {
-	case "":
+	mode := provider.SeasonMode(strings.TrimSpace(ordering))
+	if mode == "" {
 		return p.SeasonMode(), nil
-	case provider.SeasonsByYear:
-		return provider.SeasonsByYear, nil
-	case provider.SingleSeason:
-		return provider.SingleSeason, nil
 	}
-	return "", status.Errorf(codes.NotFound, "youtube: no episode order %q; the orders are %q and %q", ordering, provider.SeasonsByYear, provider.SingleSeason)
+	if _, ok := orderNames[mode]; !ok {
+		return "", status.Errorf(codes.NotFound, "youtube: no episode order %q", ordering)
+	}
+	return mode, nil
 }
 
-// episodeOrders lists the two ways a series' videos can be numbered, so an
-// administrator can give one series the other order in Silo while the
-// Seasons setting stays every other series' default.
+// episodeOrders lists the supported orders with the Seasons setting first.
 type episodeOrders struct {
 	pluginv1.UnimplementedEpisodeOrdersServer
 	runtime *runtimeServer
@@ -653,8 +657,9 @@ type episodeOrders struct {
 
 // orderNames are the orders as Silo's episode-order picker shows them.
 var orderNames = map[provider.SeasonMode]struct{ name, kind, description string }{
-	provider.SeasonsByYear: {"One season per year", "aired", "Each year with uploads is a season; a video is episode MMDDxx of its year (S2024E10201)."},
+	provider.SeasonsByYear: {"One season per year", "aired", "Each year with uploads is a season. Videos are numbered MMDDxx within the year (S2024E10201)."},
 	provider.SingleSeason:  {"One season", "absolute", "Every video in season 1, numbered by its upload date (S1E2024010201)."},
+	provider.Pinchflat:     {"Pinchflat", "alternate", "One season per year with Pinchflat Media Center numbers. Uses YouTube IDs in episode NFOs, then unique same-day titles, then YouTube's listing."},
 }
 
 func (s *episodeOrders) ListEpisodeOrders(ctx context.Context, req *pluginv1.ListEpisodeOrdersRequest) (response *pluginv1.ListEpisodeOrdersResponse, err error) {

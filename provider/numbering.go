@@ -10,6 +10,9 @@ type Upload struct {
 	VideoID   string
 	Title     string
 	Published time.Time
+	// PlaylistPosition is one-based for a playlist and zero for a channel.
+	// Keep it across episode orders, even when the listing is sorted by date.
+	PlaylistPosition int
 }
 
 // NumberedUpload is an upload placed in a season and given an episode number.
@@ -24,11 +27,10 @@ type NumberedUpload struct {
 	AirDate string
 }
 
-// maxPerDay is the most uploads one day can number without spilling into the
-// next day's numbers.
-const maxPerDay = 99
+// The two digits after MMDD must not spill into the next day's numbers.
+const maxDailyIndex = 99
 
-// SeasonMode chooses how uploads are split into seasons.
+// SeasonMode chooses how uploads are grouped and numbered.
 type SeasonMode string
 
 const (
@@ -38,25 +40,25 @@ const (
 	// list instead of a season per year. 2024010201 still fits Silo's 32-bit
 	// episode numbers, as does every date up to the year 2147.
 	SingleSeason SeasonMode = "single"
+	// Pinchflat uses the Media Center preset's year, date and source index.
+	Pinchflat SeasonMode = "pinchflat"
 )
 
 // ParseSeasonMode reads a configured mode; unknown or empty means by year.
 func ParseSeasonMode(value string) SeasonMode {
-	if SeasonMode(value) == SingleSeason {
-		return SingleSeason
+	switch SeasonMode(value) {
+	case SingleSeason, Pinchflat:
+		return SeasonMode(value)
 	}
 	return SeasonsByYear
 }
 
-// Number places uploads the way ZeroQI's Absolute Series Scanner places a
-// channel: the year is the season, and the episode number is MMDDxx, xx
-// counting that day's uploads from 01 in upload order. January 2nd's first
-// video is S2024E10201, its second S2024E10202. In SingleSeason mode every
-// upload is in season 1 and the year leads the number: S1E2024010201.
+// Number defaults to ZeroQI's Absolute Series Scanner numbering. The year
+// is the season and the episode number is MMDDxx, counting up from 01 in
+// upload order. SingleSeason puts the year before MMDDxx in season 1.
 //
-// The numbers stay put as a channel grows: a new upload only takes the next
-// number of its own day. Removing an earlier video from the same day shifts
-// the later ones of that day, which is rare.
+// Pinchflat assigns indexes in discovery order. We approximate a fresh
+// index from YouTube's current listing (see pinchflatDay).
 //
 // Uploads without a publish time cannot be placed and are left out. The
 // result is sorted by season and episode.
@@ -64,7 +66,7 @@ func Number(uploads []Upload, loc *time.Location, mode SeasonMode) []NumberedUpl
 	if loc == nil {
 		loc = time.UTC
 	}
-	sorted := make([]Upload, 0, len(uploads))
+	sorted := make([]NumberedUpload, 0, len(uploads))
 	seen := make(map[string]struct{}, len(uploads))
 	for _, upload := range uploads {
 		if upload.Published.IsZero() || upload.VideoID == "" {
@@ -74,33 +76,64 @@ func Number(uploads []Upload, loc *time.Location, mode SeasonMode) []NumberedUpl
 			continue
 		}
 		seen[upload.VideoID] = struct{}{}
-		sorted = append(sorted, upload)
-	}
-	sort.SliceStable(sorted, func(i, j int) bool {
-		if !sorted[i].Published.Equal(sorted[j].Published) {
-			return sorted[i].Published.Before(sorted[j].Published)
-		}
-		return sorted[i].VideoID < sorted[j].VideoID
-	})
-
-	out := make([]NumberedUpload, 0, len(sorted))
-	perDay := make(map[string]int)
-	for _, upload := range sorted {
 		local := upload.Published.In(loc)
-		airDate := local.Format(time.DateOnly)
-		perDay[airDate]++
-		n := min(perDay[airDate], maxPerDay)
 		numbered := NumberedUpload{
 			Upload:  upload,
 			Season:  local.Year(),
-			Episode: int(local.Month())*10000 + local.Day()*100 + n,
-			AirDate: airDate,
+			Episode: int(local.Month())*10000 + local.Day()*100,
+			AirDate: local.Format(time.DateOnly),
 		}
 		if mode == SingleSeason {
 			numbered.Season = 1
 			numbered.Episode += local.Year() * 1000000
 		}
-		out = append(out, numbered)
+		sorted = append(sorted, numbered)
+	}
+	sort.Slice(sorted, func(i, j int) bool {
+		a, b := sorted[i], sorted[j]
+		if a.AirDate != b.AirDate {
+			return a.AirDate < b.AirDate
+		}
+		if mode == Pinchflat && a.PlaylistPosition != b.PlaylistPosition {
+			return a.PlaylistPosition < b.PlaylistPosition
+		}
+		if !a.Published.Equal(b.Published) {
+			return a.Published.Before(b.Published)
+		}
+		return a.VideoID < b.VideoID
+	})
+
+	out := sorted[:0]
+	for len(sorted) > 0 {
+		end := 1
+		for end < len(sorted) && sorted[end].AirDate == sorted[0].AirDate {
+			end++
+		}
+		day := sorted[:end]
+		sorted = sorted[end:]
+		first := 1
+		if mode == Pinchflat {
+			day, first = pinchflatDay(day)
+		}
+		for i, upload := range day {
+			upload.Episode += min(first+i, maxDailyIndex)
+			out = append(out, upload)
+		}
 	}
 	return out
+}
+
+// pinchflatDay returns the uploads with a two-digit index and the index of
+// the first one in episode order. Playlists count up from 00 in list order.
+// Channels count down from 99, newest first, so a day with two uploads
+// has the earlier video at 98 and the later one at 99.
+func pinchflatDay(day []NumberedUpload) ([]NumberedUpload, int) {
+	const slots = maxDailyIndex + 1
+	if day[0].PlaylistPosition > 0 {
+		return day[:min(len(day), slots)], 0
+	}
+	if len(day) > slots {
+		day = day[len(day)-slots:]
+	}
+	return day, slots - len(day)
 }

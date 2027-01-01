@@ -54,6 +54,7 @@ const (
 	maxCachedListings = 2000
 	maxCachedVideos   = 25000
 	maxCachedSearches = 1000
+	maxCachedNFOs     = 50000
 )
 
 // videoBatch is how many videos one videos.list call looks up.
@@ -76,6 +77,13 @@ type Provider struct {
 	videos   map[string]cached[youtube.Video]
 	// searches holds the channel IDs a free-text search found, by query.
 	searches map[string]cached[[]string]
+	// folders holds each series' folders, by its ID (see RememberSeriesFile).
+	// Unlike the caches it is never emptied: what Silo named once cannot be
+	// asked for again.
+	folders     map[string]seriesFolders
+	folderStore FolderStore
+	// nfos holds what each NFO file said, by its path.
+	nfos map[string]cached[nfoRecord]
 
 	// overviewLimit is the most characters of a video's description an
 	// episode carries; 0 for all of it.
@@ -144,7 +152,7 @@ func ParseBackdrop(value string) Backdrop {
 // Option adjusts a Provider.
 type Option func(*Provider)
 
-// WithSeasonMode sets how uploads are split into seasons.
+// WithSeasonMode sets how uploads are grouped and numbered.
 func WithSeasonMode(mode SeasonMode) Option { return func(p *Provider) { p.mode = mode } }
 
 // WithEpisodeOverviewLimit cuts an episode's overview, the video's
@@ -225,6 +233,8 @@ func New(client *youtube.Client, loc *time.Location, options ...Option) *Provide
 		listings: make(map[string]cached[listing]),
 		videos:   make(map[string]cached[youtube.Video]),
 		searches: make(map[string]cached[[]string]),
+		folders:  make(map[string]seriesFolders),
+		nfos:     make(map[string]cached[nfoRecord]),
 	}
 	for _, option := range options {
 		option(p)
@@ -793,16 +803,23 @@ func (p *Provider) fetchListing(ctx context.Context, series *Series) ([]Numbered
 		p.warn("youtube: a listing was cut short: the playlist has more videos than are listed, and those past the limit have no episode",
 			"series", series.ID, "playlist", series.PlaylistID, "listed", len(items), "playlist_size", first.Total)
 	}
+	// Silo also offers a channel's uploads playlist as an alternative match
+	// for the channel. Both must use the same Pinchflat channel numbers.
+	playlist := series.Kind == youtube.RefPlaylist && channelForUploads(series.ID) == ""
 	uploads := make([]Upload, 0, len(items))
-	for _, item := range items {
+	for i, item := range items {
 		if !listable(item) {
 			continue
 		}
-		uploads = append(uploads, Upload{
+		upload := Upload{
 			VideoID:   item.ContentDetails.VideoID,
 			Title:     item.Snippet.Title,
 			Published: youtube.ParseTime(item.ContentDetails.VideoPublishedAt),
-		})
+		}
+		if playlist {
+			upload.PlaylistPosition = i + 1
+		}
+		uploads = append(uploads, upload)
 	}
 	numbered := Number(uploads, p.loc, p.mode)
 	p.mu.Lock()
@@ -893,12 +910,18 @@ func (p *Provider) Backdrop(ctx context.Context, series *Series) (string, error)
 		if err != nil || len(listing) == 0 {
 			return "", err
 		}
-		newest := listing[len(listing)-1].VideoID
-		details, err := p.videoDetails(ctx, []string{newest})
+		newest := listing[len(listing)-1]
+		// Pinchflat playlist numbers follow playlist order within a day.
+		for i := len(listing) - 2; i >= 0 && listing[i].AirDate == newest.AirDate; i-- {
+			if listing[i].Published.After(newest.Published) {
+				newest = listing[i]
+			}
+		}
+		details, err := p.videoDetails(ctx, []string{newest.VideoID})
 		if err != nil {
 			return "", err
 		}
-		return details[newest].Snippet.Thumbnails.Best().URL, nil
+		return details[newest.VideoID].Snippet.Thumbnails.Best().URL, nil
 	}
 	return "", nil
 }
@@ -926,8 +949,17 @@ func (p *Provider) SeasonsIn(ctx context.Context, id string, mode SeasonMode) ([
 	if err != nil {
 		return nil, err
 	}
+	numbered := p.numberedIn(listing, mode)
+	if mode == Pinchflat {
+		// A file can be numbered in a year the listing has nothing in. The
+		// listing alone still names nearly every season, and EpisodesIn says
+		// when the files could not be read.
+		if matched, err := p.matchPinchflat(ctx, series.ID, numbered); err == nil {
+			numbered = matched
+		}
+	}
 	var seasons []Season
-	for _, upload := range p.numberedIn(listing, mode) {
+	for _, upload := range numbered {
 		if len(seasons) == 0 || seasons[len(seasons)-1].Number != upload.Season {
 			seasons = append(seasons, Season{Number: upload.Season, AirDate: upload.AirDate})
 		}
@@ -939,14 +971,15 @@ func (p *Provider) SeasonsIn(ctx context.Context, id string, mode SeasonMode) ([
 // SeasonMode is the configured order, the one Silo gets when it names none.
 func (p *Provider) SeasonMode() SeasonMode { return p.mode }
 
-// SeasonModes are the orders a series can be served in, the configured one
-// first. Silo lets an administrator choose one per series, so a channel can
-// be one list while the others keep a season per year.
+// SeasonModes lists the configured order first.
 func (p *Provider) SeasonModes() []SeasonMode {
-	if p.mode == SingleSeason {
-		return []SeasonMode{SingleSeason, SeasonsByYear}
+	modes := []SeasonMode{p.mode}
+	for _, mode := range []SeasonMode{SeasonsByYear, SingleSeason, Pinchflat} {
+		if mode != p.mode {
+			modes = append(modes, mode)
+		}
 	}
-	return []SeasonMode{SeasonsByYear, SingleSeason}
+	return modes
 }
 
 // numberedIn is a listing numbered in mode. The listing is kept numbered in
@@ -984,6 +1017,17 @@ type EpisodeNumber struct {
 	Season, Number int
 }
 
+// seasonUploads takes a read-only window of the ordered listing. Silo can
+// request many years concurrently, each needing just its own uploads.
+func seasonUploads(listing []NumberedUpload, season int) []NumberedUpload {
+	if season <= 0 {
+		return listing
+	}
+	start := sort.Search(len(listing), func(i int) bool { return listing[i].Season >= season })
+	end := sort.Search(len(listing), func(i int) bool { return listing[i].Season > season })
+	return listing[start:end]
+}
+
 // Episodes returns a season's episodes in the configured order. season <= 0
 // returns every season.
 func (p *Provider) Episodes(ctx context.Context, id string, season int) ([]Episode, error) {
@@ -1002,17 +1046,23 @@ func (p *Provider) EpisodesIn(ctx context.Context, id string, season int, mode S
 	if err != nil {
 		return nil, err
 	}
+	numbered := p.numberedIn(listing, mode)
+	if mode == Pinchflat {
+		numbered, err = p.matchPinchflat(ctx, series.ID, numbered)
+	} else if p.mode == Pinchflat {
+		// An alternate order still needs the actual Pinchflat numbers for
+		// watch history.
+		listing, err = p.matchPinchflat(ctx, series.ID, listing)
+	}
+	if err != nil {
+		return nil, err
+	}
+	selected := seasonUploads(numbered, season)
 	var defaults map[string]EpisodeNumber
 	if mode != p.mode {
 		defaults = make(map[string]EpisodeNumber, len(listing))
 		for _, upload := range listing {
 			defaults[upload.VideoID] = EpisodeNumber{Season: upload.Season, Number: upload.Episode}
-		}
-	}
-	selected := make([]NumberedUpload, 0, len(listing))
-	for _, upload := range p.numberedIn(listing, mode) {
-		if season <= 0 || upload.Season == season {
-			selected = append(selected, upload)
 		}
 	}
 	ids := make([]string, len(selected))

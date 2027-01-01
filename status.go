@@ -35,7 +35,7 @@ func statusCode(err error) codes.Code {
 	switch {
 	case errors.Is(err, youtube.ErrNoAPIKey):
 		return codes.FailedPrecondition
-	case errors.Is(err, provider.ErrStillWorking), errors.Is(err, youtube.ErrRequestFailed):
+	case errors.Is(err, provider.ErrStillWorking), errors.Is(err, provider.ErrFilesUnread), errors.Is(err, youtube.ErrRequestFailed):
 		return codes.Unavailable
 	case errors.Is(err, context.DeadlineExceeded):
 		return codes.DeadlineExceeded
